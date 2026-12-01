@@ -129,6 +129,13 @@ export default function ParcelVerifyOverlays({ flow, navigation }: Props) {
         setselectDamageData={flow.handleSelectDamage}
         description={flow.description}
         setDescription={flow.setDescription}
+        isLocationRequired={flow.isLocationRequired}
+        deliveryLocation={flow.deliveryLocation}
+        setDeliveryLocation={flow.setDeliveryLocation}
+        setDeliveryCoords={flow.setDeliveryCoords}
+        isHouseNumberRequired={flow.isHouseNumberRequired}
+        houseNumber={flow.houseNumber}
+        setHouseNumber={flow.setHouseNumber}
         commentError={flow.commentError}
         commentLoader={flow.commentLoader}
         isCommentOptional={flow.isCommentOptional}

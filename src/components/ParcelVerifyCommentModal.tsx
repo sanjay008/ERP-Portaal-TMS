@@ -1,6 +1,8 @@
 import { Images } from '@/src/assets/images';
 import { Colors } from '@/src/utils/colors';
 import { FONTS, height } from '@/src/utils/storeData';
+import DeliveryExtraFields from '@/src/components/DeliveryExtraFields';
+import type { DeliveryCoords } from '@/src/utils/deliveryExtraFields';
 import {
   isDescriptionOptional,
   shouldShowDamageInCommentModal,
@@ -29,6 +31,8 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view
 import Modal from 'react-native-modal';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+const noop = () => {};
+
 type Props = {
   visible: boolean;
   userData: any;
@@ -39,6 +43,13 @@ type Props = {
   setselectDamageData: (value: any) => void;
   description: string;
   setDescription: (value: string) => void;
+  isLocationRequired?: boolean;
+  deliveryLocation?: string;
+  setDeliveryLocation?: (value: string) => void;
+  setDeliveryCoords?: (coords: DeliveryCoords) => void;
+  isHouseNumberRequired?: boolean;
+  houseNumber?: string;
+  setHouseNumber?: (value: string) => void;
   commentError: string;
   commentLoader: boolean;
   isCommentOptional?: boolean;
@@ -63,6 +74,13 @@ export default function ParcelVerifyCommentModal({
   setselectDamageData,
   description,
   setDescription,
+  isLocationRequired = false,
+  deliveryLocation = '',
+  setDeliveryLocation = noop,
+  setDeliveryCoords = noop,
+  isHouseNumberRequired = false,
+  houseNumber = '',
+  setHouseNumber = noop,
   commentError,
   commentLoader,
   isCommentOptional: _isCommentOptionalProp,
@@ -235,6 +253,17 @@ export default function ParcelVerifyCommentModal({
                 )}
               />
             ) : null}
+
+            <DeliveryExtraFields
+              active={visible}
+              showLocation={isLocationRequired}
+              showHouseNumber={isHouseNumberRequired}
+              location={deliveryLocation}
+              setLocation={setDeliveryLocation}
+              onCoordsChange={setDeliveryCoords}
+              houseNumber={houseNumber}
+              setHouseNumber={setHouseNumber}
+            />
 
             <View style={styles.descriptionSection}>
               <Text style={styles.labelText}>

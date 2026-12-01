@@ -115,6 +115,14 @@ export function isDescriptionOptional(
   damageData: any,
   order?: any,
 ): boolean {
+  // Labels with a dedicated required field (house number / location):
+  // that field carries the info, so the free Description is optional.
+  if (
+    doesLabelRequireLocation(deliveryLabel) ||
+    doesLabelRequireHouseNumber(deliveryLabel)
+  ) {
+    return true;
+  }
   const statusId = Number(
     order?.tmsstatus?.id ?? order?.status ?? order?.items?.[0]?.tmsstatus?.id,
   );
@@ -140,4 +148,87 @@ export function isUndamagedDamageOption(damageData: any): boolean {
 
 export function getOrderStatusIdForComment(order: any): number {
   return getOrderStatusId(order);
+}
+
+/**
+ * Extra field per delivery label (comment popup):
+ * - "Afgeleverd anders"        -> location (+ current-location button)
+ * - "Afgeleverd bij de buren"  -> house number
+ * A label matches by `type` (survives title changes), then by id
+ * (55 = "Afgeleverd Anders", 32 = "Afgeleverd bij de buren", both from the
+ * app logs), then by title keyword as a last resort.
+ * TODO: confirm the backend `type` values.
+ */
+export const LOCATION_LABEL_TYPES: string[] = ['delivered_elsewhere'];
+export const LOCATION_LABEL_IDS: number[] = [55];
+export const LOCATION_LABEL_TITLES: string[] = ['afgeleverd anders'];
+
+export const HOUSE_NUMBER_LABEL_TYPES: string[] = [
+  'delivered_neighbour',
+  'delivered_neighbours',
+  'delivered_neighbor',
+];
+export const HOUSE_NUMBER_LABEL_IDS: number[] = [32];
+export const HOUSE_NUMBER_LABEL_TITLES: string[] = ['bij de buren'];
+
+/** Dutch texts: shown above the fields and saved inside the order comment. */
+export const LOCATION_QUESTION_TEXT = 'Waar heeft u de fiets geplaatst';
+export const HOUSE_NUMBER_QUESTION_TEXT = 'Huisnummer';
+
+function labelMatches(
+  label: any,
+  types: string[],
+  ids: number[],
+  titles: string[],
+): boolean {
+  if (label == null) return false;
+  const type = String(label?.type ?? '').trim().toLowerCase();
+  if (type !== '' && types.includes(type)) return true;
+  const id = Number(label?.id);
+  if (Number.isFinite(id) && ids.includes(id)) return true;
+  const title = String(label?.title ?? label?.name ?? '').trim().toLowerCase();
+  return title !== '' && titles.some((keyword) => title.includes(keyword));
+}
+
+export function doesLabelRequireLocation(label: any): boolean {
+  return labelMatches(
+    label,
+    LOCATION_LABEL_TYPES,
+    LOCATION_LABEL_IDS,
+    LOCATION_LABEL_TITLES,
+  );
+}
+
+export function doesLabelRequireHouseNumber(label: any): boolean {
+  return labelMatches(
+    label,
+    HOUSE_NUMBER_LABEL_TYPES,
+    HOUSE_NUMBER_LABEL_IDS,
+    HOUSE_NUMBER_LABEL_TITLES,
+  );
+}
+
+/**
+ * ONE order comment: "<question>: <location>", "Huisnummer: <nr>", then the
+ * Description. Empty parts are skipped, so it equals the plain Description
+ * when no extra field applies.
+ */
+export function buildDeliveryExtraComment({
+  location = '',
+  houseNumber = '',
+  description = '',
+}: {
+  location?: string;
+  houseNumber?: string;
+  description?: string;
+}): string {
+  const lines: string[] = [];
+  if (location.trim()) {
+    lines.push(`${LOCATION_QUESTION_TEXT}: ${location.trim()}`);
+  }
+  if (houseNumber.trim()) {
+    lines.push(`${HOUSE_NUMBER_QUESTION_TEXT}: ${houseNumber.trim()}`);
+  }
+  if (description.trim()) lines.push(description.trim());
+  return lines.join('\n');
 }

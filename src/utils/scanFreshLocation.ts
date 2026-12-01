@@ -279,6 +279,44 @@ export function ensureFreshFetch(
   return inFlight;
 }
 
+/** Delivery comment popup: a fix younger than this is "current". */
+const DELIVERY_FIX_MAX_AGE_MS = 30 * 1000;
+
+/**
+ * Current position for the delivery comment popup (location / coordinates).
+ * - Chauffeur: published native fix ≤30s → reuse; otherwise ONE fresh native
+ *   fix (publishes to the driver cache + resets the native 15-min API timer).
+ *   Falls back to a ≤3 min cached fix, never a stale one.
+ * - Other roles: expo-location (≤3 min).
+ * Always refreshes the JS chauffeur cache with the newest fix. Never throws.
+ */
+export async function resolveCurrentDeliveryLocation(
+  orderId?: number | string | null,
+): Promise<NativeDriverCoordinate | null> {
+  const oid = normalizeOrderId(orderId);
+  try {
+    if (activeRole !== REQUIRED_CHAUFFEUR_ROLE) {
+      const coord = await resolveNonDriverScanLocation();
+      if (isUsable(coord)) applyToChauffeurCache(coord);
+      return isUsable(coord) ? coord : null;
+    }
+
+    const published = await readPublished();
+    if (published && published.ageMs <= DELIVERY_FIX_MAX_AGE_MS) {
+      return remember(published.coord, oid);
+    }
+
+    const fresh = await ensureFreshFetch(oid);
+    if (isUsable(fresh)) return remember(fresh, oid);
+
+    const young = await getFreshEnoughCache(oid);
+    return young ? remember(young.coord, oid) : null;
+  } catch (error) {
+    driverLocWarn('delivery_location', { ok: 0, reason: String(error) });
+    return null;
+  }
+}
+
 export function getScanLocationInFlight(): Promise<NativeDriverCoordinate | null> | null {
   return inFlight;
 }

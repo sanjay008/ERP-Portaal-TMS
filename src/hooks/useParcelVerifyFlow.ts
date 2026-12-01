@@ -36,6 +36,13 @@ import {
   buildGiveScannerToDriverModal,
 } from '@/src/utils/parcelAcceptanceFlow';
 import {
+  buildDeliveryExtraFormFields,
+  ensureDeliveryCoords,
+  type DeliveryCoords,
+} from '@/src/utils/deliveryExtraFields';
+import {
+  doesLabelRequireHouseNumber,
+  doesLabelRequireLocation,
   doesLabelRequireSignature,
   getSignatureIsDelivery,
   isBezorgdDeliveryLabel,
@@ -193,6 +200,9 @@ export function useParcelVerifyFlow({
   });
   const [allSelectImage, setAllSelectImage] = useState<any[]>([]);
   const [description, setDescription] = useState('');
+  const [deliveryLocation, setDeliveryLocation] = useState('');
+  const [houseNumber, setHouseNumber] = useState('');
+  const [deliveryCoords, setDeliveryCoords] = useState<DeliveryCoords>(null);
   const [commentError, setCommentError] = useState('');
   const [commentLoader, setCommentLoader] = useState(false);
   const [showSig, setShowSig] = useState(false);
@@ -418,6 +428,8 @@ export function useParcelVerifyFlow({
   ]);
 
   const effectiveDeliveryLabel = resolveDeliveryLabel();
+  const isLocationRequired = doesLabelRequireLocation(effectiveDeliveryLabel);
+  const isHouseNumberRequired = doesLabelRequireHouseNumber(effectiveDeliveryLabel);
 
   const reopenSignatureAfterCamera = useCallback((data: any[]) => {
     if (!data?.length) return;
@@ -1191,6 +1203,8 @@ export function useParcelVerifyFlow({
         skipClose?: boolean;
         manageLoader?: boolean;
         orderComment?: string;
+        /** Extra store_tms_comment keys (delivery_location / lat / lng / house number). */
+        extraFields?: Record<string, string>;
       },
     ): Promise<boolean> => {
       const id = itemsData?.id || itemsData?.order_data?.id;
@@ -1211,6 +1225,9 @@ export function useParcelVerifyFlow({
           (options?.orderComment ?? description)?.trim() || '',
         );
         formData.append('order_id', id ? id : selectPlace?.id);
+        Object.entries(options?.extraFields ?? {}).forEach(([key, value]) => {
+          formData.append(key, value);
+        });
         await appendDeviceMetaToFormData(formData);
 
         const image_data =
@@ -1576,6 +1593,16 @@ export function useParcelVerifyFlow({
     setCommentLoader(true);
     if (skipComment) setIsLoading(true);
     try {
+      if (!skipComment && isHouseNumberRequired && !houseNumber.trim()) {
+        setCommentError(t('Please enter the house number'));
+        return;
+      }
+
+      if (!skipComment && isLocationRequired && !deliveryLocation.trim()) {
+        setCommentError(t('Please enter the location'));
+        return;
+      }
+
       if (!skipComment && !commentOptionalNow && !description.trim()) {
         setCommentError(t('Please enter a comment'));
         return;
@@ -1592,22 +1619,42 @@ export function useParcelVerifyFlow({
       }
 
       // Comment text → store_tms_comment first (images with comment log), then status_update.
-      const hadCommentText = Boolean(description.trim());
+      // order_comment = Description only. Location / house number go ONLY in their
+      // own keys (backend adds them to the comment) — never merged here (no duplicates).
+      const finalComment = description.trim();
+      const extraValues = [
+        isLocationRequired ? deliveryLocation.trim() : '',
+        isHouseNumberRequired ? houseNumber.trim() : '',
+      ];
+      const hasExtraValues = extraValues.some(Boolean);
+      const hadCommentText = Boolean(finalComment) || hasExtraValues;
+      const savedKey = JSON.stringify([finalComment, ...extraValues]);
       const currentOrderId = String(selectPlace.order_id);
       const commentAlreadySaved =
         pendingSavedCommentRef.current?.orderId === currentOrderId &&
-        pendingSavedCommentRef.current?.text === description.trim();
+        pendingSavedCommentRef.current?.text === savedKey;
       if (hadCommentText && !commentAlreadySaved) {
+        const extraFields = buildDeliveryExtraFormFields({
+          requireLocation: isLocationRequired,
+          requireHouseNumber: isHouseNumberRequired,
+          location: deliveryLocation,
+          houseNumber,
+          coords: isLocationRequired
+            ? await ensureDeliveryCoords(deliveryCoords)
+            : null,
+        });
         const commentOk = await addImageOrCommentFun([], {
           skipClose: true,
           manageLoader: false,
+          orderComment: finalComment,
+          extraFields,
         });
         if (!commentOk) {
           return;
         }
         pendingSavedCommentRef.current = {
           orderId: currentOrderId,
-          text: description.trim(),
+          text: savedKey,
         };
       }
 
@@ -1789,6 +1836,9 @@ export function useParcelVerifyFlow({
       setComment(false);
       pendingSavedCommentRef.current = null;
       setDescription('');
+      setDeliveryLocation('');
+      setHouseNumber('');
+      setDeliveryCoords(null);
       setCommentError('');
 
       if (!hadCommentText && allSelectImage?.length > 0) {
@@ -1971,6 +2021,11 @@ export function useParcelVerifyFlow({
     PinnedDeliveryLabel,
     selectDamageData,
     description,
+    deliveryLocation,
+    houseNumber,
+    deliveryCoords,
+    isLocationRequired,
+    isHouseNumberRequired,
     selectPlace,
     UserData,
     slideType,
@@ -2198,6 +2253,13 @@ export function useParcelVerifyFlow({
     description,
     commentError,
     commentLoader,
+    deliveryLocation,
+    setDeliveryLocation,
+    setDeliveryCoords,
+    isLocationRequired,
+    houseNumber,
+    setHouseNumber,
+    isHouseNumberRequired,
     showSig,
     bezorgdFlow,
     signatureLoader,

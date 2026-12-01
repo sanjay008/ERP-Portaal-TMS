@@ -3,6 +3,7 @@ import { Images } from "@/src/assets/images";
 import AnimatedModal from "@/src/components/AnimatedModal";
 import CameraPermissionSheet from "@/src/components/CameraPermissionSheet";
 import ConformationModal from "@/src/components/ConformationModal";
+import DeliveryExtraFields from "@/src/components/DeliveryExtraFields";
 import { useErrorHandle } from "@/src/components/ErrorHandle";
 import { goBackOrPopTo } from "@/src/components/goBackOrPopTo";
 import InvalidQRModal from "@/src/components/InvalidQRModal";
@@ -12,9 +13,9 @@ import NoParcelModal from "@/src/components/NoParcelModal";
 import PickUpBox from "@/src/components/PickUpBox";
 import PickupPlannedSheet from "@/src/components/PickupPlannedSheet";
 import ScannerInfoModal from "@/src/components/ScannerInfoModal";
-import VerifyErrorSheet from "@/src/components/VerifyErrorSheet";
 import SecondCustomModal from "@/src/components/SecondCustomModal";
 import SignatureModal from "@/src/components/SignatureModal";
+import VerifyErrorSheet from "@/src/components/VerifyErrorSheet";
 import { GlobalContextData } from "@/src/context/GlobalContext";
 import {
   clearRememberedDeliveryLabel,
@@ -33,6 +34,11 @@ import {
 } from "@/src/hooks/useCameraPermission";
 import ApiService from "@/src/utils/Apiservice";
 import { Colors } from "@/src/utils/colors.js";
+import {
+  buildDeliveryExtraFormFields,
+  ensureDeliveryCoords,
+  type DeliveryCoords,
+} from "@/src/utils/deliveryExtraFields";
 import {
   buildIsDamagePayload,
   initParcelDamageSelections,
@@ -54,13 +60,14 @@ import {
   type CameraProofBinding,
 } from "@/src/utils/localUploadQueue";
 import { isDeliveryOrder } from "@/src/utils/orderStatus";
-import { buildScanInfo } from "@/src/utils/scanInfo";
 import {
   buildAcceptanceSummaryModal,
   buildBezorgdDeclarationModal,
   buildGiveScannerToDriverModal,
 } from "@/src/utils/parcelAcceptanceFlow";
 import {
+  doesLabelRequireHouseNumber,
+  doesLabelRequireLocation,
   doesLabelRequireSignature,
   getSignatureIsDelivery,
   isBezorgdDeliveryLabel,
@@ -80,6 +87,11 @@ import {
   setActiveVerifyDeliveryLabel,
 } from "@/src/utils/parcelVerifyDeliveryLabelStore";
 import {
+  getPickupDropoffBlockText,
+  getPickupDropoffScanBlock,
+  isPickupDropoffType,
+} from "@/src/utils/pickupDropoffScanGuard";
+import {
   getMoreParcelsCountAfterScan,
   hasRemainingParcelsToDeliver,
 } from "@/src/utils/pickupPlanned";
@@ -93,11 +105,7 @@ import {
   SCAN_MAX_AGE_MS,
   setScanLocationRole,
 } from "@/src/utils/scanFreshLocation";
-import {
-  getPickupDropoffBlockText,
-  getPickupDropoffScanBlock,
-  isPickupDropoffType,
-} from "@/src/utils/pickupDropoffScanGuard";
+import { buildScanInfo } from "@/src/utils/scanInfo";
 import { isBlankSignatureData } from "@/src/utils/signatureValidation";
 import { FONTS, height, ScanPlatFormId, width } from "@/src/utils/storeData";
 import Ionicons from "@expo/vector-icons/Ionicons";
@@ -220,6 +228,9 @@ export default function ScannerScreens({ navigation, route }: any) {
   const [AllScanedData, setAllScanedData] = useState<object[]>([]);
   const [DataLoader, setDataLoader] = useState(false);
   const [Description, setDescrition] = useState<string>("");
+  const [DeliveryLocation, setDeliveryLocation] = useState<string>("");
+  const [HouseNumber, setHouseNumber] = useState<string>("");
+  const [DeliveryCoordsState, setDeliveryCoordsState] = useState<DeliveryCoords>(null);
   const [Commenterror, setCommentError] = useState<string>("");
   const [SelectPlace, setSelectPlace] = useState<object | any>(null);
   const [comment, setComment] = useState<boolean | any>(false);
@@ -366,15 +377,21 @@ export default function ScannerScreens({ navigation, route }: any) {
     }
   }, []);
 
+  // Labels with their own required field (house number / location): Description is optional.
+  const hasExtraFieldLabel =
+    doesLabelRequireLocation(SelectCurrentDeliveryLabel) ||
+    doesLabelRequireHouseNumber(SelectCurrentDeliveryLabel);
+
   const isCommentOptional =
-    Number(ItemsData?.tmsstatus?.id ?? ItemsData?.status) === 4 &&
-    (EffectiveDeliveryLabel ?? PinnedDeliveryLabel ?? SelectCurrentDeliveryLabel)?.id === 21 &&
-    (selectDamageData?.id === 34 ||
-      (ProductDamageList?.length > 0 &&
-        ProductDamageList.every((parcel: any) => {
-          const id = parcelDamageSelections[String(parcel?.id)];
-          return Number(id) === 34;
-        })));
+    hasExtraFieldLabel ||
+    (Number(ItemsData?.tmsstatus?.id ?? ItemsData?.status) === 4 &&
+      (EffectiveDeliveryLabel ?? PinnedDeliveryLabel ?? SelectCurrentDeliveryLabel)?.id === 21 &&
+      (selectDamageData?.id === 34 ||
+        (ProductDamageList?.length > 0 &&
+          ProductDamageList.every((parcel: any) => {
+            const id = parcelDamageSelections[String(parcel?.id)];
+            return Number(id) === 34;
+          }))));
 
   useEffect(() => {
     if (!comment) return;
@@ -1760,7 +1777,12 @@ export default function ScannerScreens({ navigation, route }: any) {
   const AddImageOrCommentFun = async (
     comment: string = '',
     data: any[] = [],
-    options?: { skipClose?: boolean; manageLoader?: boolean },
+    options?: {
+      skipClose?: boolean;
+      manageLoader?: boolean;
+      /** Extra store_tms_comment keys (delivery_location / lat / lng / house number). */
+      extraFields?: Record<string, string>;
+    },
   ): Promise<boolean> => {
     const id = ItemsData?.id || ItemsData?.order_data?.id;
     const manageLoader = options?.manageLoader !== false;
@@ -1778,6 +1800,9 @@ export default function ScannerScreens({ navigation, route }: any) {
       formData.append('qr_data', JSON.stringify(QRData));
       formData.append('order_comment', comment?.trim() || Description?.trim() || '');
       formData.append('order_id', id ? id : SelectPlace?.id);
+      Object.entries(options?.extraFields ?? {}).forEach(([key, value]) => {
+        formData.append(key, value);
+      });
       await appendDeviceMetaToFormData(formData);
       let image_data = Array.isArray(data) && data?.length > 0
         ? data
@@ -1796,6 +1821,7 @@ export default function ScannerScreens({ navigation, route }: any) {
           transformRequest: formData => formData,
         },
       );
+console.log("Commect response ",res);
 
       if (Boolean(res?.data?.status)) {
         const orderLogId = res?.data?.data?.order_log_id;
@@ -1855,6 +1881,7 @@ export default function ScannerScreens({ navigation, route }: any) {
       if (!options?.skipClose) {
         setComment(true);
       }
+console.log("Comect Error :- ",error);
 
 
       setToast({
@@ -2182,6 +2209,16 @@ const CommentFun = async (options?: { skipComment?: boolean }) => {
   if (skipComment) setIsLoading(true);
   
   try {
+    const locationRequired = doesLabelRequireLocation(SelectCurrentDeliveryLabel);
+    const houseNumberRequired = doesLabelRequireHouseNumber(SelectCurrentDeliveryLabel);
+    if (!skipComment && houseNumberRequired && !HouseNumber.trim()) {
+      setCommentError(t("Please enter the house number"));
+      return;
+    }
+    if (!skipComment && locationRequired && !DeliveryLocation.trim()) {
+      setCommentError(t("Please enter the location"));
+      return;
+    }
     if (!skipComment && !isCommentOptional && !Description.trim()) {
       setCommentError(t("Please enter a comment"));
       return;
@@ -2204,11 +2241,27 @@ const CommentFun = async (options?: { skipComment?: boolean }) => {
       return;
     }
  
-    const hadCommentText = Boolean(Description.trim());
+    // order_comment = Description only. Location / house number go ONLY in their
+    // own keys (backend adds them to the comment) — never merged here (no duplicates).
+    const finalComment = Description.trim();
+    const hasExtraValues =
+      (locationRequired && Boolean(DeliveryLocation.trim())) ||
+      (houseNumberRequired && Boolean(HouseNumber.trim()));
+    const hadCommentText = Boolean(finalComment) || hasExtraValues;
     if (hadCommentText) {
-      const commentOk = await AddImageOrCommentFun("", [], {
+      const extraFields = buildDeliveryExtraFormFields({
+        requireLocation: locationRequired,
+        requireHouseNumber: houseNumberRequired,
+        location: DeliveryLocation,
+        houseNumber: HouseNumber,
+        coords: locationRequired
+          ? await ensureDeliveryCoords(DeliveryCoordsState)
+          : null,
+      });
+      const commentOk = await AddImageOrCommentFun(finalComment, [], {
         skipClose: true,
         manageLoader: false,
+        extraFields,
       });
       if (!commentOk) {
         setToast({
@@ -2379,6 +2432,9 @@ const CommentFun = async (options?: { skipComment?: boolean }) => {
       refreshCamera();
     }
  
+    setDeliveryLocation("");
+    setHouseNumber("");
+    setDeliveryCoordsState(null);
     fun?.();
  
     const parcelsStillRemaining = hasRemainingParcelsToDeliver(
@@ -3468,6 +3524,17 @@ commentFunRef.current = CommentFun;
                 ) : null
               }
 
+              <DeliveryExtraFields
+                active={commentPopupMounted}
+                showLocation={doesLabelRequireLocation(SelectCurrentDeliveryLabel)}
+                showHouseNumber={doesLabelRequireHouseNumber(SelectCurrentDeliveryLabel)}
+                location={DeliveryLocation}
+                setLocation={setDeliveryLocation}
+                onCoordsChange={setDeliveryCoordsState}
+                houseNumber={HouseNumber}
+                setHouseNumber={setHouseNumber}
+              />
+
               <View style={{ marginTop: 5 }}>
                 <Text style={styles.Text}>
                   {t("Description")}
@@ -3493,7 +3560,8 @@ commentFunRef.current = CommentFun;
     Keyboard.dismiss();
     void CommentFun();
   }}
->                  {
+>
+                  {
                     CommentLoader ? (
                       <ActivityIndicator size="small" color={Colors.white} />
                     ) :
