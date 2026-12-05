@@ -11,8 +11,10 @@ import Loader from "@/src/components/loading";
 import LoadingModal from "@/src/components/LoadingModal";
 import NoParcelModal from "@/src/components/NoParcelModal";
 import PickUpBox from "@/src/components/PickUpBox";
+import PickupLabelSheet from "@/src/components/PickupLabelSheet";
 import PickupPlannedSheet from "@/src/components/PickupPlannedSheet";
 import ScannerInfoModal from "@/src/components/ScannerInfoModal";
+import { useAdditionalAddressScanner } from "@/src/hooks/useAdditionalAddressScanner";
 import SecondCustomModal from "@/src/components/SecondCustomModal";
 import SignatureModal from "@/src/components/SignatureModal";
 import VerifyErrorSheet from "@/src/components/VerifyErrorSheet";
@@ -249,6 +251,7 @@ export default function ScannerScreens({ navigation, route }: any) {
     orderData: any;
     scanPayload: any;
     errorMessage?: string | null;
+    verifyApiData?: any;
   }>({ visible: false, orderData: null, scanPayload: null, errorMessage: null });
   const [verifyErrorSheet, setVerifyErrorSheet] = useState<{
     visible: boolean;
@@ -347,6 +350,7 @@ export default function ScannerScreens({ navigation, route }: any) {
     setOrderDeliveryMapingLableOption,
     NoParcelDetailsScreenEvent, setNoParcelDetailsScreenEvent,
     AllDeliveyLabel, setAllDeliveyLabel,
+    PickupLabels,
     SelectCurrentDeliveryLabel, setSelectCurrentDeliveryLabel,
     EffectiveDeliveryLabel,
     PinnedDeliveryLabel,
@@ -359,6 +363,11 @@ export default function ScannerScreens({ navigation, route }: any) {
   } = useContext(GlobalContextData);
 
   const selectCurrentDeliveryLabelRef = useRef<any>(null);
+
+  const aa = useAdditionalAddressScanner({
+    slideType: type,
+    globalType: GloblyTypeSlide,
+  });
 
   useEffect(() => {
     selectCurrentDeliveryLabelRef.current = SelectCurrentDeliveryLabel;
@@ -1223,6 +1232,48 @@ export default function ScannerScreens({ navigation, route }: any) {
           return;
         }
 
+        // AA: same order only; block duplicate parcel; wrong-order → Cancel/Reset
+        if (aa.isAa) {
+          const gate = aa.gateAaScan(parsedData);
+          if (gate.reason === "duplicate") {
+            setToast({
+              top: 45,
+              text: t("This parcel has already been scanned."),
+              type: "error",
+              visible: true,
+            });
+            lastDetectedBarcodeRef.current = "";
+            setLastDetectedBarcode("");
+            return;
+          }
+          if (gate.reason === "wrong_order") {
+            setAlerModalOpen({
+              visible: true,
+              title: t("Wrong order"),
+              Icon: null,
+              LButtonText: t("Cancel"),
+              RButtonText: t("Reset"),
+              Description: t(
+                "This parcel belongs to another order. Cancel to keep current scans, or Reset to start over.",
+              ),
+              onPress: () => {
+                aa.clearAaSession();
+                setAlerModalOpen((p) => ({ ...p, visible: false }));
+                lastDetectedBarcodeRef.current = "";
+                setLastDetectedBarcode("");
+                restartScannerPreview();
+              },
+              LButtonStyle: { backgroundColor: Colors.Boxgray },
+              RButtonStyle: { backgroundColor: Colors.primary },
+              LColor: Colors.black,
+              RColor: Colors.white,
+            });
+            lastDetectedBarcodeRef.current = "";
+            setLastDetectedBarcode("");
+            return;
+          }
+        }
+
         Vibration.vibrate(500);
         try {
           await playBeep();
@@ -1323,7 +1374,49 @@ export default function ScannerScreens({ navigation, route }: any) {
         setDeliveyDataSave,
         setAllSelectImage,
         setComment,
-        setPickupPlannedSheetOpen,
+        setPickupPlannedSheetOpen: (value: any) => {
+          // Support object or functional updater (same as React setState).
+          if (typeof value === "function") {
+            setPickupPlannedSheetOpen((prev: any) => {
+              const next = value(prev);
+              if (
+                aa.isAa &&
+                next?.visible &&
+                next?.orderData &&
+                next?.scanPayload?.item_id != null
+              ) {
+                aa.onAaVerifyOpenedPlannedSheet({
+                  orderId:
+                    next.orderData?.id ??
+                    next.scanPayload?.order_id ??
+                    "",
+                  itemId: next.scanPayload.item_id,
+                  orderData: next.orderData,
+                  verifyApiData: next.verifyApiData ?? next.orderData,
+                });
+              }
+              return next;
+            });
+            return;
+          }
+          setPickupPlannedSheetOpen(value);
+          if (
+            aa.isAa &&
+            value?.visible &&
+            value?.orderData &&
+            value?.scanPayload?.item_id != null
+          ) {
+            aa.onAaVerifyOpenedPlannedSheet({
+              orderId:
+                value.orderData?.id ??
+                value.scanPayload?.order_id ??
+                "",
+              itemId: value.scanPayload.item_id,
+              orderData: value.orderData,
+              verifyApiData: value.verifyApiData ?? value.orderData,
+            });
+          }
+        },
         setVerifyErrorSheet,
         deliveryLabelModalPendingRef,
         pickupPlannedModalPendingRef,
@@ -1571,6 +1664,15 @@ export default function ScannerScreens({ navigation, route }: any) {
   };
 
   const handlePickupWithPhoto = useCallback(() => {
+    // AA: Camera = finish scanning → open pickup status labels (photo later per label).
+    if (aa.isAa) {
+      pickupPlannedModalPendingRef.current = false;
+      setPickupPlannedSheetOpen((prev) => ({ ...prev, visible: false }));
+      pendingPickupScanRef.current = null;
+      aa.openAaLabelSheet();
+      return;
+    }
+
     const scanData =
       pendingPickupScanRef.current ?? PickupPlannedSheetOpen.scanPayload;
     const isReadyForPickup =
@@ -1605,6 +1707,7 @@ export default function ScannerScreens({ navigation, route }: any) {
     setPickUpDataSave({ setData });
     navigation.navigate("Camera", { from: "Pickup" });
   }, [
+    aa,
     navigation,
     setPickUpDataSave,
     lockCameraProofBinding,
@@ -1619,6 +1722,22 @@ export default function ScannerScreens({ navigation, route }: any) {
   ]);
 
   const handlePickupNextScan = useCallback(async () => {
+    // AA: Next Scan only continues scanning — no status_update yet.
+    if (aa.isAa) {
+      pickupPlannedModalPendingRef.current = false;
+      setPickupPlannedSheetOpen({
+        visible: false,
+        orderData: null,
+        scanPayload: null,
+        errorMessage: null,
+      });
+      pendingPickupScanRef.current = null;
+      lastDetectedBarcodeRef.current = "";
+      setLastDetectedBarcode("");
+      restartScannerPreview();
+      return;
+    }
+
     const scanData =
       pendingPickupScanRef.current ?? PickupPlannedSheetOpen.scanPayload;
     if (!scanData) return;
@@ -1632,7 +1751,7 @@ export default function ScannerScreens({ navigation, route }: any) {
     });
     pendingPickupScanRef.current = null;
     await StatusUpdateFun(scanData, true);
-  }, [PickupPlannedSheetOpen.scanPayload]);
+  }, [aa.isAa, PickupPlannedSheetOpen.scanPayload, StatusUpdateFun]);
 
   const GetScanedOrderDataLatestFun = async (data: any) => {
     setDataLoader(true);
@@ -2180,28 +2299,30 @@ const CommentFun = async (options?: { skipComment?: boolean }) => {
   ProductDamageList?.length > 0 &&
   Object.keys(parcelDamageSelections).length > 0;
   
-  if (
-    Number(ItemsData?.tmsstatus?.id ?? ItemsData?.status) === 4 &&
-    SelectCurrentDeliveryLabel &&
-    SelectCurrentDeliveryLabel?.damaged_required == 1 &&
-    !isDeliveryMultiDamage &&
-    selectDamageData == null
-  ) {
-    setCommentError(t("Choose  Damaged"));
-    return;
-  }
-  
- 
-  if (
-    isDeliveryMultiDamage &&
-    SelectCurrentDeliveryLabel?.damaged_required == 1
-  ) {
-    const missing = ProductDamageList.some(
-      (parcel: any) => parcelDamageSelections[String(parcel?.id)] == null,
-    );
-    if (missing) {
+  // additional_address: no damage/undamage on comment — skip damage validation.
+  if (!aa.isAa) {
+    if (
+      Number(ItemsData?.tmsstatus?.id ?? ItemsData?.status) === 4 &&
+      SelectCurrentDeliveryLabel &&
+      SelectCurrentDeliveryLabel?.damaged_required == 1 &&
+      !isDeliveryMultiDamage &&
+      selectDamageData == null
+    ) {
       setCommentError(t("Choose  Damaged"));
       return;
+    }
+
+    if (
+      isDeliveryMultiDamage &&
+      SelectCurrentDeliveryLabel?.damaged_required == 1
+    ) {
+      const missing = ProductDamageList.some(
+        (parcel: any) => parcelDamageSelections[String(parcel?.id)] == null,
+      );
+      if (missing) {
+        setCommentError(t("Choose  Damaged"));
+        return;
+      }
     }
   }
 
@@ -2221,6 +2342,57 @@ const CommentFun = async (options?: { skipComment?: boolean }) => {
     }
     if (!skipComment && !isCommentOptional && !Description.trim()) {
       setCommentError(t("Please enter a comment"));
+      return;
+    }
+
+    // AA specialty: Close / Manco / Niet thuis after comment (no parcel re-select).
+    const aaKind = aa.aaFlowKindRef.current;
+    if (
+      aa.isAa &&
+      (aaKind === "close" || aaKind === "manco" || aaKind === "niet_thuis")
+    ) {
+      if (aaKind !== "manco" && !AllSelectImage?.length) {
+        setCommentError(t("Please take a photo"));
+        return;
+      }
+      if (!Description.trim()) {
+        setCommentError(t("Please enter a comment"));
+        return;
+      }
+      try {
+        const res: any = await aa.submitAaSpecialty({
+          userData: UserData,
+          comment: Description.trim(),
+          qrData: QRData,
+        });
+        if (Boolean(res?.status)) {
+          setToast({
+            top: 45,
+            text: t(res?.message || "Success"),
+            type: "success",
+            visible: true,
+          });
+          setComment(false);
+          setAllSelectImage([]);
+          setPickUpDataSave(null);
+          aa.clearAaSession();
+          navigation.goBack();
+        } else {
+          setToast({
+            top: 45,
+            text: t(res?.message || "Something went wrong"),
+            type: "error",
+            visible: true,
+          });
+        }
+      } catch (error: any) {
+        setToast({
+          top: 45,
+          text: ErrorHandle(error)?.message,
+          type: "error",
+          visible: true,
+        });
+      }
       return;
     }
  
@@ -3094,14 +3266,109 @@ commentFunRef.current = CommentFun;
 
       <PickupPlannedSheet
         visible={PickupPlannedSheetOpen.visible}
-        orderData={PickupPlannedSheetOpen.orderData}
+        orderData={
+          aa.isAa
+            ? aa.aaSession?.orderData ?? PickupPlannedSheetOpen.orderData
+            : PickupPlannedSheetOpen.orderData
+        }
         scanItemId={PickupPlannedSheetOpen.scanPayload?.item_id}
-        loading={IsLoading}
+        loading={IsLoading || aa.aaSubmitLoading}
         errorMessage={PickupPlannedSheetOpen.errorMessage}
         onPickupWithPhoto={handlePickupWithPhoto}
         onCancelAndNewScan={closePickupPlannedSheetAndUnlockScan}
-        onCancelPickup={closePickupPlannedSheetAndGoBack}
+        onCancelPickup={() => {
+          if (aa.isAa) aa.clearAaSession();
+          closePickupPlannedSheetAndGoBack();
+        }}
         onPickupNextScan={handlePickupNextScan}
+        additionalAddressMode={aa.isAa}
+        onlyCamera={aa.isAa ? aa.getAaOnlyCamera() : false}
+        scannedCount={aa.aaSession?.itemIds?.length ?? 0}
+      />
+
+      <PickupLabelSheet
+        visible={aa.aaLabelSheetVisible}
+        labels={PickupLabels || []}
+        loading={aa.aaSubmitLoading}
+        onClose={() => {
+          aa.closeAaLabelSheet();
+          restartScannerPreview();
+        }}
+        onConfirm={async (label) => {
+          const selected = aa.selectAaLabel(label);
+          const kind = selected.kind;
+          console.log("[AA] label selected", {
+            id: label?.id,
+            kind,
+            itemIds: selected.itemIds,
+            item_count: selected.itemIds?.length ?? 0,
+            sessionItemIds: aa.aaSessionRef.current?.itemIds,
+          });
+
+          if (kind === "manco") {
+            setComment(true);
+            return;
+          }
+
+          // Photo first for Ophalen / Close / Niet thuis
+          lockParcelCameraCallback();
+          lockCameraProofBinding(
+            aa.aaSessionRef.current?.orderData ??
+              PickupPlannedSheetOpen.orderData ??
+              ItemsData,
+          );
+          const setData = async (data: any[]) => {
+            try {
+              if (!(data?.length > 0)) return;
+              setAllSelectImage(data);
+              queueCameraProofImages(data, "aa_camera_done");
+
+              if (kind === "ophalen" || kind === "other") {
+                setIsLoading(true);
+                try {
+                  const res: any = await aa.submitAaOphalen(UserData, QRData);
+                  if (Boolean(res?.status)) {
+                    setToast({
+                      top: 45,
+                      text: t(res?.message || "Success"),
+                      type: "success",
+                      visible: true,
+                    });
+                    setAllSelectImage([]);
+                    setPickUpDataSave(null);
+                    aa.clearAaSession();
+                    navigation.goBack();
+                  } else {
+                    setToast({
+                      top: 45,
+                      text: t(res?.message || "Something went wrong"),
+                      type: "error",
+                      visible: true,
+                    });
+                  }
+                } catch (error: any) {
+                  setToast({
+                    top: 45,
+                    text: ErrorHandle(error)?.message,
+                    type: "error",
+                    visible: true,
+                  });
+                } finally {
+                  setIsLoading(false);
+                }
+                return;
+              }
+
+              // Close / Niet thuis → comment then specialty API
+              setComment(true);
+            } finally {
+              unlockParcelCameraCallback();
+            }
+          };
+          setLatestPickupCameraSetData(setData);
+          setPickUpDataSave({ setData });
+          navigation.navigate("Camera", { from: "Pickup" });
+        }}
       />
 
       <VerifyErrorSheet
@@ -3369,6 +3636,7 @@ commentFunRef.current = CommentFun;
                 </View>
               </View>
               {
+                !aa.isAa &&
                 shouldShowDamageInCommentModal(SelectCurrentDeliveryLabel, ItemsData) &&
                 isDeliveryOrder(ItemsData) &&
                 ProductDamageList?.length > 0 ? (
@@ -3471,7 +3739,8 @@ commentFunRef.current = CommentFun;
                       })}
                     </ScrollView>
                   </View>
-                ) : shouldShowDamageInCommentModal(SelectCurrentDeliveryLabel, ItemsData) ? (
+                ) : !aa.isAa &&
+                  shouldShowDamageInCommentModal(SelectCurrentDeliveryLabel, ItemsData) ? (
                 <FlatList
                   data={AllDamageListReason}
                   style={styles.CardWhite}

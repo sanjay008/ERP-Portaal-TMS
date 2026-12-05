@@ -556,6 +556,8 @@ export async function runParcelVerifyFlow(
         orderData: res?.data?.order_data,
         scanPayload: scanWithLocation,
         errorMessage: readyError,
+        // AA session uses full verify payload for total_remaining_item_to_scan
+        verifyApiData: res?.data,
       });
       return;
     }

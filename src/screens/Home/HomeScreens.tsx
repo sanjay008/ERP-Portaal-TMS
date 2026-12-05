@@ -1,10 +1,12 @@
 import apiConstants from "@/src/api/apiConstants";
 import { Images } from "@/src/assets/images";
+import AdditionalAddressChoiceSheet from "@/src/components/AdditionalAddressChoiceSheet";
 import { useErrorHandle } from "@/src/components/ErrorHandle";
 import GpsPermissionSheet from "@/src/components/GpsPermissionSheet";
 import GpsTrackingStartPopup from "@/src/components/GpsTrackingStartPopup";
 import Loader from "@/src/components/loading";
 import { GlobalContextData } from "@/src/context/GlobalContext";
+import { normalizePickupLabels } from "@/src/utils/additionalAddressPickup";
 import {
   type LocationAccessStatus,
   openAppSettings,
@@ -42,6 +44,7 @@ import {
 } from "@/src/utils/shiftSession";
 import { getData } from "@/src/utils/storeData";
 import { Ionicons } from "@expo/vector-icons";
+import { useFocusEffect } from "@react-navigation/native";
 import Constants from "expo-constants";
 import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -152,11 +155,19 @@ export default function HomeScreens({ navigation, route }: any) {
   const hasFetchedRef = useRef(false);
   const [CurrentVersion, setCurrentVersion] = useState<string>("1");
   const { t } = useTranslation();
+  const [aaChoiceModal, setAaChoiceModal] = useState<{
+    visible: boolean;
+    slideItem: any | null;
+  }>({ visible: false, slideItem: null });
   const {
     UserData,
     setToast,
     setGloblyTypeSlide,
     setGloblySlideTitle,
+    setPickupLabels,
+    setPickUpDataSave,
+    setNoParcelItemIds,
+    setNoParcelDetailsScreenEvent,
     setTimeZone,
     SelectActiveDate,
     setSelectActiveDate,
@@ -179,6 +190,19 @@ export default function HomeScreens({ navigation, route }: any) {
       isMountedRef.current = false;
     };
   }, []);
+
+  // Wipe AA temp photo/session globals when returning Home.
+  useFocusEffect(
+    useCallback(() => {
+      setPickUpDataSave(null);
+      setNoParcelItemIds([]);
+      setNoParcelDetailsScreenEvent(false);
+    }, [
+      setPickUpDataSave,
+      setNoParcelItemIds,
+      setNoParcelDetailsScreenEvent,
+    ]),
+  );
 
   const getSliderDataFun = useCallback(
     async (isPullToRefresh = false) => {
@@ -221,6 +245,19 @@ export default function HomeScreens({ navigation, route }: any) {
             return { ...slideItem, id: safeId };
           });
           setAllSlideData(uniqueList);
+
+          // AA pickup labels: order_label_mapping_pickup.pickup
+          const aaSlide = uniqueList.find(
+            (s: any) => s?.type === "additional_address",
+          );
+          const labels = normalizePickupLabels(
+            aaSlide?.order_label_mapping_pickup ??
+              res?.order_label_mapping_pickup ??
+              res?.data?.order_label_mapping_pickup,
+          );
+          if (labels.length) {
+            setPickupLabels(labels);
+          }
         } else {
           setToast({
             top: 45,
@@ -252,6 +289,7 @@ export default function HomeScreens({ navigation, route }: any) {
       SelectActiveDate,
       setTimeZone,
       setSelectActiveDate,
+      setPickupLabels,
       setToast,
       t,
       ErrorHandle,
@@ -377,9 +415,10 @@ export default function HomeScreens({ navigation, route }: any) {
         if (UserData?.user?.role) {
           setScanLocationRole(UserData.user.role);
         }
-        if (
+        if (slideItem?.type == "additional_address") {
+          setAaChoiceModal({ visible: true, slideItem });
+        } else if (
           slideItem?.type == "outbound_scan" ||
-          slideItem?.type == "additional_address" ||
           slideItem?.type == "warehouse_unload" ||
           slideItem?.type == "ready_for_pickup"
         ) {
@@ -661,6 +700,30 @@ export default function HomeScreens({ navigation, route }: any) {
         loading={isGpsPermissionLoading}
         onClose={handleGpsSheetClose}
         onPrimaryAction={handleGpsSheetPrimaryAction}
+      />
+
+      <AdditionalAddressChoiceSheet
+        visible={aaChoiceModal.visible}
+        title={
+          aaChoiceModal.slideItem?.item_title || t("Pakket Ophalen")
+        }
+        onClose={() =>
+          setAaChoiceModal({ visible: false, slideItem: null })
+        }
+        onOpenScanner={() => {
+          const slide = aaChoiceModal.slideItem;
+          setAaChoiceModal({ visible: false, slideItem: null });
+          if (slide) {
+            navigation.navigate("Scanner", { item: slide });
+          }
+        }}
+        onOpenOrderList={() => {
+          const slide = aaChoiceModal.slideItem;
+          setAaChoiceModal({ visible: false, slideItem: null });
+          if (slide) {
+            navigation.navigate("FilterScreen", { item: slide });
+          }
+        }}
       />
     </View>
   );

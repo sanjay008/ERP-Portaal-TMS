@@ -72,6 +72,20 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { styles } from "./styles";
+
+/** Dev logs for Details specialty buttons — never dump tokens. */
+function logDetailsApi(title: string, payload?: Record<string, any>) {
+  try {
+    console.log(`\n========== ${title} ==========`);
+    if (payload != null) {
+      console.log(JSON.stringify(payload, null, 2));
+    }
+    console.log("================================\n");
+  } catch {
+    console.log(title, payload);
+  }
+}
+
 export default function DetailsScreens({ navigation, route }: any) {
   const {
     item,
@@ -621,21 +635,25 @@ export default function DetailsScreens({ navigation, route }: any) {
       formData.append("relaties_id", UserData?.relaties?.id);
       formData.append("user_id", UserData?.user?.id);
       formData.append("order_comment", comment?.trim());
-      formData.append(
-        "order_id",
-        String(
-          order_id ??
-            ItemsData?.id ??
-            ItemsData?.order_data?.id ??
-            item?.id ??
-            "",
-        ),
+      const commentOrderId = String(
+        order_id ??
+          ItemsData?.id ??
+          ItemsData?.order_data?.id ??
+          item?.id ??
+          "",
       );
+      formData.append("order_id", commentOrderId);
       await appendDeviceMetaToFormData(formData);
 
       const imagesToSend = data && data.length > 0 ? data : AllSelectImage;
 
-
+      logDetailsApi("DETAILS [Comment] → store-tms-comment REQUEST", {
+        Endpoint: apiConstants.store_tms_comment,
+        order_id: commentOrderId,
+        order_comment: comment?.trim() || "",
+        image_count: (imagesToSend || []).length,
+        not_at_home_flow: Boolean(notAtHomeFlowRef.current),
+      });
 
       let res: any = await axios.post(
         apiConstants.store_tms_comment,
@@ -644,6 +662,10 @@ export default function DetailsScreens({ navigation, route }: any) {
           headers: { "Content-Type": "multipart/form-data" },
         }
       );
+
+      logDetailsApi("DETAILS [Comment] ← store-tms-comment RESPONSE", {
+        Response: res?.data,
+      });
 
       if (Boolean(res?.data.status)) {
         const orderLogId = res?.data?.data?.order_log_id;
@@ -918,17 +940,36 @@ export default function DetailsScreens({ navigation, route }: any) {
       formData.append("role", UserData?.user?.role);
       formData.append("relaties_id", UserData?.relaties?.id);
       formData.append("user_id", UserData?.user?.id);
-      formData.append("order_id", ItemsData?.id || ItemsData?.order_data?.id);
+      const backOrderId = ItemsData?.id || ItemsData?.order_data?.id;
+      const itemIds = selectedItems.map((row: any) => row?.id);
+      formData.append("order_id", backOrderId);
       formData.append("item_lable", lable);
 
-      selectedItems.forEach((item) => {
-        formData.append("item_id[]", item.id);
+      selectedItems.forEach((row: any) => {
+        formData.append("item_id[]", row.id);
       });
+
+      logDetailsApi(
+        "DETAILS [Geweigerd Order Sluiten] → manage-missed-or-backorder REQUEST",
+        {
+          Endpoint: apiConstants.missed_backorder,
+          order_id: backOrderId,
+          item_lable: lable,
+          "item_id[]": itemIds,
+        },
+      );
 
       let res: any = await axios.post(apiConstants.missed_backorder, formData, {
         headers: { "Content-Type": "multipart/form-data" },
       });
 
+      logDetailsApi(
+        "DETAILS [Geweigerd Order Sluiten] ← manage-missed-or-backorder RESPONSE",
+        {
+          item_ids_sent: itemIds,
+          Response: res?.data,
+        },
+      );
 
       if (res?.data?.status) {
         const commentSaved = await AddImageOrCommentFun(comment);
@@ -1036,6 +1077,9 @@ export default function DetailsScreens({ navigation, route }: any) {
         return false;
       }
     } catch (error) {
+      logDetailsApi("DETAILS [Geweigerd Order Sluiten] ✗ ERROR", {
+        Error: (error as any)?.message || String(error),
+      });
       setToast({
         top: 45,
         text: ErrorHandle(error).message,
@@ -1141,9 +1185,29 @@ export default function DetailsScreens({ navigation, route }: any) {
         type: type ?? GloblyTypeSlide,
         is_customer_not_at_home: 1,
       };
+      const customData = await withDeviceMeta(payload);
+
+      logDetailsApi(
+        "DETAILS [Niet Thuis Nieuwe Afspraak] → update-order-item-status REQUEST",
+        {
+          Endpoint: apiConstants.status_update,
+          order_id: customData.order_id,
+          type: customData.type,
+          platform: customData.platform,
+          is_customer_not_at_home: 1,
+        },
+      );
+
       const res = await ApiService(apiConstants.status_update, {
-        customData: await withDeviceMeta(payload),
+        customData,
       });
+
+      logDetailsApi(
+        "DETAILS [Niet Thuis Nieuwe Afspraak] ← update-order-item-status RESPONSE",
+        {
+          Response: res,
+        },
+      );
 
       if (res?.status) {
         setToast({
@@ -1155,8 +1219,6 @@ export default function DetailsScreens({ navigation, route }: any) {
         GetIdByOrderFun();
         return true;
       } else {
-        console.log("Fails Status update",res);
-        
         setToast({
           top: 45,
           text: t(res?.message) || t("Failed to update status"),
@@ -1166,7 +1228,9 @@ export default function DetailsScreens({ navigation, route }: any) {
         return false;
       }
     } catch (error) {
-        console.log("Error Status update",error);
+      logDetailsApi("DETAILS [Niet Thuis Nieuwe Afspraak] ✗ ERROR", {
+        Error: (error as any)?.message || String(error),
+      });
 
       setToast({
         top: 45,
@@ -1270,14 +1334,20 @@ export default function DetailsScreens({ navigation, route }: any) {
                 title={t("Open Scanner")}
                 style={styles.OpenCameraButton}
 
-                onPress={() =>
+                onPress={() => {
+                  logDetailsApi("DETAILS BUTTON PRESS [Open Scanner]", {
+                    order_id:
+                      ItemsData?.id || ItemsData?.order_data?.id || order_id,
+                    type: type ?? GloblyTypeSlide,
+                    note: "No specialty API — navigates to Scanner",
+                  });
                   openScannerGuarded({
                     fun: GetIdByOrderFun,
                     type: type ?? GloblyTypeSlide,
                     restrictedOrderId:
                       ItemsData?.id || ItemsData?.order_data?.id || order_id,
-                  })
-                }
+                  });
+                }}
                 IconStyle={{ width: 22, height: 22 }}
               />
               <TwoTypeButton
@@ -1286,6 +1356,11 @@ export default function DetailsScreens({ navigation, route }: any) {
                 style={styles.NoParcelButton}
                 IconStyle={{ width: 22, height: 22 }}
                 onPress={() => {
+                  logDetailsApi("DETAILS BUTTON PRESS [Geweigerd Order Sluiten]", {
+                    order_id: ItemsData?.id || ItemsData?.order_data?.id,
+                    no_parcel_options: NoParcelOptions?.length ?? 0,
+                    api: "manage-missed-or-backorder (after parcel select → camera → comment)",
+                  });
                   if (NoParcelOptions.length > 0) {
                     setNoParcelModalVisible(true);
                   } else {
@@ -1311,6 +1386,13 @@ export default function DetailsScreens({ navigation, route }: any) {
                   style={[styles.NoParcelButton, { backgroundColor: Colors.red }]}
                   IconStyle={{ width: 22, height: 22 }}
                   onPress={() => {
+                    logDetailsApi(
+                      "DETAILS BUTTON PRESS [Niet Thuis Nieuwe Afspraak]",
+                      {
+                        order_id: ItemsData?.id || ItemsData?.order_data?.id,
+                        api: "store-tms-comment → update-order-item-status (is_customer_not_at_home)",
+                      },
+                    );
                     setAlerModalOpen({
                       visible: true,
                       title: t("Customer is not at home"),

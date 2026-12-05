@@ -1,5 +1,8 @@
 import PickUpBox from '@/src/components/PickUpBox';
 import { Colors } from '@/src/utils/colors';
+import {
+  isAdditionalAddressType,
+} from '@/src/utils/additionalAddressPickup';
 import { isReadyForPickupSlide } from '@/src/utils/pickupPlanned';
 import { FONTS } from '@/src/utils/storeData';
 import React, { useContext, useEffect, useState } from 'react';
@@ -34,6 +37,11 @@ type Props = {
   onCancelAndNewScan: () => void;
   onCancelPickup: () => void;
   onPickupNextScan: () => void;
+  /** additional_address: Next Scan + Camera (Camera = finish → labels) */
+  additionalAddressMode?: boolean;
+  /** When every remaining parcel is already in the AA session — Camera only */
+  onlyCamera?: boolean;
+  scannedCount?: number;
 };
 
 export default function PickupPlannedSheet({
@@ -45,6 +53,9 @@ export default function PickupPlannedSheet({
   onCancelAndNewScan,
   onCancelPickup,
   onPickupNextScan,
+  additionalAddressMode = false,
+  onlyCamera = false,
+  scannedCount = 0,
 }: Props) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -52,6 +63,9 @@ export default function PickupPlannedSheet({
   const [mounted, setMounted] = useState(false);
   const { GloblyTypeSlide } = useContext(GlobalContextData);
   const isReadyForPickup = isReadyForPickupSlide(GloblyTypeSlide, GloblyTypeSlide);
+  const isAa =
+    additionalAddressMode ||
+    isAdditionalAddressType(GloblyTypeSlide, GloblyTypeSlide);
   const hasError = Boolean(errorMessage);
 
   useEffect(() => {
@@ -95,6 +109,10 @@ export default function PickupPlannedSheet({
     return null;
   }
 
+  const showNextScan = !hasError && !(isAa && onlyCamera);
+  const showCamera = !hasError;
+  const cameraCentered = isAa && onlyCamera && !hasError;
+
   return (
     <View style={styles.host} pointerEvents="box-none">
       <Animated.View
@@ -132,6 +150,12 @@ export default function PickupPlannedSheet({
             is_whatsapp_btn={!isReadyForPickup}
           />
 
+          {isAa && scannedCount > 0 ? (
+            <Text style={styles.scannedHint}>
+              {t('Scanned')}: {scannedCount}
+            </Text>
+          ) : null}
+
           {hasError ? (
             <View style={styles.errorBox}>
               <Text style={styles.errorText}>{errorMessage}</Text>
@@ -139,47 +163,60 @@ export default function PickupPlannedSheet({
           ) : null}
 
           <View style={styles.actions}>
-            {!hasError ? (
+            {showCamera ? (
               <Pressable
                 style={({ pressed }) => [
                   styles.actionBtn,
                   styles.btnBlack,
+                  cameraCentered && styles.btnCameraCenter,
                   { opacity: pressed || loading ? 0.85 : 1 },
                 ]}
                 onPress={onPickupWithPhoto}
                 disabled={loading}
               >
-                <Text style={[styles.btnTextLight]}>{isReadyForPickup ? t('Ready met foto') :t('pickup with photo')}</Text>
+                <Text style={styles.btnTextLight}>
+                  {isAa
+                    ? t('Camera')
+                    : isReadyForPickup
+                      ? t('Ready met foto')
+                      : t('pickup with photo')}
+                </Text>
               </Pressable>
             ) : null}
 
-            <Pressable
-              style={({ pressed }) => [
-                styles.actionBtn,
-                styles.btnBlue,
-                { opacity: pressed || loading ? 0.85 : 1 },
-              ]}
-              onPress={onCancelAndNewScan}
-              disabled={loading}
-            >
-              <Text style={styles.btnTextLight}>{t('Cancel & new scan')}</Text>
-            </Pressable>
+            {!isAa ? (
+              <>
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.actionBtn,
+                    styles.btnBlue,
+                    { opacity: pressed || loading ? 0.85 : 1 },
+                  ]}
+                  onPress={onCancelAndNewScan}
+                  disabled={loading}
+                >
+                  <Text style={styles.btnTextLight}>
+                    {t('Cancel & new scan')}
+                  </Text>
+                </Pressable>
 
-            <Pressable
-              style={({ pressed }) => [
-                styles.actionBtn,
-                styles.btnGrey,
-                { opacity: pressed || loading ? 0.85 : 1 },
-              ]}
-              onPress={onCancelPickup}
-              disabled={loading}
-            >
-              <Text style={styles.btnTextDark}>
-                {isReadyForPickup ? t('Go to menu') : t('Back to menu')}
-              </Text>
-            </Pressable>
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.actionBtn,
+                    styles.btnGrey,
+                    { opacity: pressed || loading ? 0.85 : 1 },
+                  ]}
+                  onPress={onCancelPickup}
+                  disabled={loading}
+                >
+                  <Text style={styles.btnTextDark}>
+                    {isReadyForPickup ? t('Go to menu') : t('Back to menu')}
+                  </Text>
+                </Pressable>
+              </>
+            ) : null}
 
-            {!hasError ? (
+            {showNextScan ? (
               <Pressable
                 style={({ pressed }) => [
                   styles.actionBtn,
@@ -192,8 +229,28 @@ export default function PickupPlannedSheet({
                 {loading ? (
                   <ActivityIndicator color={Colors.white} />
                 ) : (
-                  <Text style={styles.btnTextLight}>{isReadyForPickup ? t('Ready volgende scan') :t('pickup & next scan')}</Text>
+                  <Text style={styles.btnTextLight}>
+                    {isAa
+                      ? t('Next Scan')
+                      : isReadyForPickup
+                        ? t('Ready volgende scan')
+                        : t('pickup & next scan')}
+                  </Text>
                 )}
+              </Pressable>
+            ) : null}
+
+            {isAa ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.actionBtn,
+                  styles.btnGrey,
+                  { opacity: pressed || loading ? 0.85 : 1 },
+                ]}
+                onPress={onCancelPickup}
+                disabled={loading}
+              >
+                <Text style={styles.btnTextDark}>{t('Back to menu')}</Text>
               </Pressable>
             ) : null}
           </View>
@@ -217,6 +274,13 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     paddingHorizontal: 15,
     paddingBottom: 8,
+  },
+  scannedHint: {
+    marginTop: 10,
+    textAlign: 'center',
+    fontSize: 13,
+    fontFamily: FONTS.Medium,
+    color: Colors.darkText,
   },
   errorBox: {
     marginTop: 14,
@@ -244,6 +308,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 14,
     paddingVertical: 12,
+  },
+  btnCameraCenter: {
+    alignSelf: 'center',
+    minWidth: '70%',
   },
   btnBlack: {
     backgroundColor: Colors.black,

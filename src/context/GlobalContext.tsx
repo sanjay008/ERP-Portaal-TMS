@@ -37,6 +37,8 @@ export default function GlobalContext({ children }: any) {
   const [OrderDeliveryMapingLableOption, setOrderDeliveryMapingLableOption] = useState(null);
   const [TimeZone, setTimeZone] = useState<string>("");
   const [AllDeliveyLabel, setAllDeliveyLabel] = useState<any []>([]);
+  /** additional_address: order_label_mapping_pickup.pickup from home slider */
+  const [PickupLabels, setPickupLabels] = useState<any[]>([]);
   const [SelectCurrentDeliveryLabel, setSelectCurrentDeliveryLabelState] = useState<any>(null);
   /**
    * Hard pin for Direct Flow / Scanner delivery label.
@@ -176,6 +178,7 @@ export default function GlobalContext({ children }: any) {
         NoParcelDetailsScreenEvent, setNoParcelDetailsScreenEvent,
         TimeZone, setTimeZone,
         AllDeliveyLabel, setAllDeliveyLabel,
+        PickupLabels, setPickupLabels,
         SelectCurrentDeliveryLabel, setSelectCurrentDeliveryLabel,
         PinnedDeliveryLabel,
         EffectiveDeliveryLabel,

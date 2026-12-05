@@ -12,11 +12,24 @@ import GpsPermissionSheet from "@/src/components/GpsPermissionSheet";
 import GpsTrackingStartPopup from "@/src/components/GpsTrackingStartPopup";
 import Loader from "@/src/components/loading";
 import ParcelVerifyOverlays from "@/src/components/ParcelVerifyOverlays";
+import PickupLabelSheet from "@/src/components/PickupLabelSheet";
 import PickUpBox from "@/src/components/PickUpBox";
 import SearchInput from "@/src/components/SearchInput";
 import TwoTypeButton from "@/src/components/TwoTypeButton";
 import { GlobalContextData } from "@/src/context/GlobalContext";
 import { useParcelVerifyFlow } from "@/src/hooks/useParcelVerifyFlow";
+import {
+  aaLabelRequiresComment,
+  aaLabelRequiresPhoto,
+  getAaPickupLabelKind,
+  isAdditionalAddressType,
+  resolveAaMissedItemLabel,
+  submitAdditionalAddressMissedBackorder,
+  submitAdditionalAddressNotAtHome,
+  submitAdditionalAddressPickupStatus,
+  submitAdditionalAddressComment,
+  type PickupLabel,
+} from "@/src/utils/additionalAddressPickup";
 import {
   openAppSettings,
   recheckLocationAccess,
@@ -65,6 +78,7 @@ import {
   Text,
   TouchableOpacity,
   View,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { styles } from "./styles";
@@ -99,8 +113,23 @@ export default function FilterScreen({ navigation, route }: any) {
     setSelectActiveRegionData,
     GloblySlideTitle,
     setGloblySlideTitle,
+    PickupLabels,
+    setPickUpDataSave,
 
   } = useContext(GlobalContextData);
+
+  const isAaList = isAdditionalAddressType(
+    SlideType,
+    GloblyTypeSlide || item?.type,
+  );
+  const [aaExpandedOrderId, setAaExpandedOrderId] = useState<string | null>(null);
+  const [aaSelectedIds, setAaSelectedIds] = useState<string[]>([]);
+  const [aaOrderSnapshot, setAaOrderSnapshot] = useState<any>(null);
+  const [aaLabelVisible, setAaLabelVisible] = useState(false);
+  const [aaListLoading, setAaListLoading] = useState(false);
+  const [aaCommentVisible, setAaCommentVisible] = useState(false);
+  const aaPendingLabelRef = useRef<PickupLabel | null>(null);
+  const aaPhotosRef = useRef<any[]>([]);
   const [SelectDate, setSelectDate] = useState<string>(SelectActiveDate || "");
   const [IsLoading, setLoading] = useState<boolean>(false);
   const [AllFilterData, setAllFilterDataGet] = useState<object[]>([]);
@@ -109,8 +138,19 @@ export default function FilterScreen({ navigation, route }: any) {
   const [isCollapsed, setisCollapsed] = useState<boolean>(true);
   const { ErrorHandle } = useErrorHandle();
   const [ScanBTNAvailble, setScanBTNAvailble] = useState<boolean>(
-    !(GloblyTypeSlide == "pickup_dropoff")
+    !(
+      GloblyTypeSlide == "pickup_dropoff" ||
+      GloblyTypeSlide == "additional_address" ||
+      item?.type == "additional_address"
+    )
   );
+
+  useEffect(() => {
+    if (isAaList) {
+      setScanBTNAvailble(false);
+      setisCollapsed(true);
+    }
+  }, [isAaList]);
   const [RegionOrderData, setRegionOrderData] = useState([]);
   const [TemopryryDataStore, setTemopryryDataStore] = useState([]);
   const [TotalCountParcel, setTotalCountParcel] = useState<{ pickup: number, dropoff: number }>({ pickup: 0, dropoff: 0 });
@@ -1230,34 +1270,38 @@ export default function FilterScreen({ navigation, route }: any) {
               ContainerStyle={{ flex: 1 / 1.05 }}
             />
 
-            <TwoTypeButton
-              onlyIcon={true}
-              Icon={Images.Scan}
-              tintColor={Colors.black}
-              style={{ width: 46, height: 46, backgroundColor: Colors.yellow }}
-              onPress={async () => {
-                if (isPickupDropoffGuard && !isRouteReady) {
-                  if (!isDeviceLocationReady) {
-                    await handleLocationIconPress();
-                    return;
-                  }
-                  setTooltipMessage(shiftBlockedMessage);
-                  setTooltipVisible(true);
-                  return;
-                }
-                navigation.navigate('Scanner', {
-                  fun: getFilterDataFun,
-                  type: SlideType,
-                  is_scan: false,
-                });
-              }}
-            />
-            <AnimatedTooltip
-              visible={ScanerbtnDisableTiptool}
-              message={t("GPS/Location Services must be enabled before you can scan.")}
-              onClose={() => setScanerbtnDisableTiptool(false)}
-              style={{ top: "14%", right: 10 }}
-            />
+            {!isAaList ? (
+              <>
+                <TwoTypeButton
+                  onlyIcon={true}
+                  Icon={Images.Scan}
+                  tintColor={Colors.black}
+                  style={{ width: 46, height: 46, backgroundColor: Colors.yellow }}
+                  onPress={async () => {
+                    if (isPickupDropoffGuard && !isRouteReady) {
+                      if (!isDeviceLocationReady) {
+                        await handleLocationIconPress();
+                        return;
+                      }
+                      setTooltipMessage(shiftBlockedMessage);
+                      setTooltipVisible(true);
+                      return;
+                    }
+                    navigation.navigate('Scanner', {
+                      fun: getFilterDataFun,
+                      type: SlideType,
+                      is_scan: false,
+                    });
+                  }}
+                />
+                <AnimatedTooltip
+                  visible={ScanerbtnDisableTiptool}
+                  message={t("GPS/Location Services must be enabled before you can scan.")}
+                  onClose={() => setScanerbtnDisableTiptool(false)}
+                  style={{ top: "14%", right: 10 }}
+                />
+              </>
+            ) : null}
           </View>
           <View style={[styles.Flex, { marginBottom: 10 }]}>
             <SearchInput
@@ -1354,15 +1398,23 @@ export default function FilterScreen({ navigation, route }: any) {
                   : `order-${item?.id ?? index}`
               }
               renderItem={({ item, index }) => {
-                if (item?.row_type === 'additional_address') {
+                if (item?.row_type === 'additional_address' && !isAaList) {
                   return <AdditionalStopBox item={item} index={index} />;
                 }
 
+                const orderKey = String(item?.id ?? '');
+                const expanded = isAaList
+                  ? aaExpandedOrderId === orderKey
+                  : isCollapsed;
+
                 return (
                   <PickUpBox
-                    AllisCollapsed={isCollapsed}
+                    AllisCollapsed={expanded}
+                    downButton={isAaList}
                     index={index}
-                    onParcelManualVerify={handleParcelManualVerify}
+                    onParcelManualVerify={
+                      isAaList ? undefined : handleParcelManualVerify
+                    }
                     LableStatus={item?.tmsstatus?.status_name}
                     OrderId={item?.id}
                     ProductItem={item?.items}
@@ -1370,11 +1422,7 @@ export default function FilterScreen({ navigation, route }: any) {
                     LableBackground={item?.tmsstatus?.color}
                     additional_cost_label={item?.additional_cost_label}
                     onPress={() => {
-                      if (GloblyTypeSlide === "additional_address") {
-                        navigation.navigate("Details", { item, type: SlideType });
-
-                        return
-                      }
+                      if (isAaList) return;
                       if (
                         ScanBTNAvailble ||
                         (isPickupDropoffGuard && !isRouteReady)
@@ -1399,6 +1447,32 @@ export default function FilterScreen({ navigation, route }: any) {
                     ItemData={item}
                     statusData={item?.tmsstatus}
                     backOrder={true}
+                    selectableParcels={isAaList && aaExpandedOrderId === orderKey}
+                    selectedParcelIds={
+                      isAaList && aaExpandedOrderId === orderKey
+                        ? aaSelectedIds
+                        : []
+                    }
+                    onToggleParcelId={(id: any) => {
+                      const key = String(id);
+                      setAaSelectedIds((prev) =>
+                        prev.includes(key)
+                          ? prev.filter((x) => x !== key)
+                          : [...prev, key],
+                      );
+                    }}
+                    onExpandChange={(open: boolean, orderId: any, order: any) => {
+                      if (!isAaList) return;
+                      if (open) {
+                        setAaExpandedOrderId(String(orderId));
+                        setAaOrderSnapshot(order);
+                        setAaSelectedIds([]);
+                      } else if (String(orderId) === aaExpandedOrderId) {
+                        setAaExpandedOrderId(null);
+                        setAaSelectedIds([]);
+                        setAaOrderSnapshot(null);
+                      }
+                    }}
                   />
                 );
               }}
@@ -1415,7 +1489,225 @@ export default function FilterScreen({ navigation, route }: any) {
             </View>
           )}
         </ScrollView>
+
+        {isAaList ? (
+          <View
+            style={{
+              padding: 14,
+              borderTopWidth: 1,
+              borderTopColor: Colors.litegray,
+              backgroundColor: Colors.white,
+            }}
+          >
+            <Pressable
+              disabled={aaSelectedIds.length === 0 || aaListLoading}
+              onPress={() => setAaLabelVisible(true)}
+              style={{
+                minHeight: 48,
+                borderRadius: 8,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: Colors.primary,
+                opacity: aaSelectedIds.length === 0 || aaListLoading ? 0.45 : 1,
+              }}
+            >
+              <Text
+                style={{
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontFamily: "System",
+                  fontWeight: "600",
+                }}
+              >
+                {t("Next")}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
       </View>
+
+      <PickupLabelSheet
+        visible={aaLabelVisible}
+        labels={PickupLabels || []}
+        loading={aaListLoading}
+        onClose={() => setAaLabelVisible(false)}
+        onConfirm={async (label) => {
+          aaPendingLabelRef.current = label;
+          setAaLabelVisible(false);
+          const kind = getAaPickupLabelKind(label);
+          console.log("[AA][List] label", { id: label?.id, kind, aaSelectedIds });
+
+          const runOphalen = async () => {
+            setAaListLoading(true);
+            try {
+              const res: any = await submitAdditionalAddressPickupStatus({
+                userData: UserData,
+                orderId: aaOrderSnapshot?.id ?? aaExpandedOrderId,
+                itemIds: aaSelectedIds,
+                pickupStatusId: label.id,
+                type: "additional_address",
+              });
+              if (Boolean(res?.status)) {
+                setToast({
+                  top: 45,
+                  text: t(res?.message || "Success"),
+                  type: "success",
+                  visible: true,
+                });
+                setAaSelectedIds([]);
+                setAaExpandedOrderId(null);
+                setAaOrderSnapshot(null);
+                getFilterDataFun?.();
+              } else {
+                setToast({
+                  top: 45,
+                  text: t(res?.message || "Something went wrong"),
+                  type: "error",
+                  visible: true,
+                });
+              }
+            } catch (error: any) {
+              setToast({
+                top: 45,
+                text: ErrorHandle(error)?.message,
+                type: "error",
+                visible: true,
+              });
+            } finally {
+              setAaListLoading(false);
+            }
+          };
+
+          if (kind === "manco") {
+            setAaCommentVisible(true);
+            return;
+          }
+
+          if (aaLabelRequiresPhoto(label)) {
+            const setData = async (data: any[]) => {
+              if (!(data?.length > 0)) return;
+              aaPhotosRef.current = data;
+              if (kind === "ophalen" || kind === "other") {
+                await runOphalen();
+                return;
+              }
+              setAaCommentVisible(true);
+            };
+            setPickUpDataSave({ setData });
+            navigation.navigate("Camera", { from: "Pickup" });
+            return;
+          }
+
+          if (aaLabelRequiresComment(label)) {
+            setAaCommentVisible(true);
+            return;
+          }
+
+          await runOphalen();
+        }}
+      />
+
+      <AddCommentModal
+        IsVisible={aaCommentVisible}
+        setIsVisible={setAaCommentVisible}
+        fun={async (commentText: string) => {
+          const label = aaPendingLabelRef.current;
+          const kind = getAaPickupLabelKind(label);
+          const orderId = aaOrderSnapshot?.id ?? aaExpandedOrderId;
+          if (!orderId || !aaSelectedIds.length) return false;
+          setAaListLoading(true);
+          try {
+            let res: any;
+
+            if (kind === "niet_thuis") {
+              // Details: comment → is_customer_not_at_home (no item_id)
+              const commentRes = await submitAdditionalAddressComment({
+                userData: UserData,
+                orderId,
+                comment: commentText,
+              });
+              if (!Boolean(commentRes?.status)) {
+                setToast({
+                  top: 45,
+                  text: t(commentRes?.message || "Failed to save comment"),
+                  type: "error",
+                  visible: true,
+                });
+                return false;
+              }
+              res = await submitAdditionalAddressNotAtHome({
+                userData: UserData,
+                orderId,
+                type: "additional_address",
+              });
+            } else {
+              // Details BackOrderFun: missed_backorder → comment
+              res = await submitAdditionalAddressMissedBackorder({
+                userData: UserData,
+                orderId,
+                itemIds: aaSelectedIds,
+                itemLabel: resolveAaMissedItemLabel(aaOrderSnapshot),
+              });
+              if (!Boolean(res?.status)) {
+                setToast({
+                  top: 45,
+                  text: t(res?.message || "Something went wrong"),
+                  type: "error",
+                  visible: true,
+                });
+                return false;
+              }
+              const commentRes = await submitAdditionalAddressComment({
+                userData: UserData,
+                orderId,
+                comment: commentText,
+              });
+              if (!Boolean(commentRes?.status)) {
+                setToast({
+                  top: 45,
+                  text: t(commentRes?.message || "Failed to save comment"),
+                  type: "error",
+                  visible: true,
+                });
+                return false;
+              }
+            }
+
+            if (Boolean(res?.status)) {
+              setToast({
+                top: 45,
+                text: t(res?.message || "Success"),
+                type: "success",
+                visible: true,
+              });
+              setAaCommentVisible(false);
+              setAaSelectedIds([]);
+              setAaExpandedOrderId(null);
+              setAaOrderSnapshot(null);
+              aaPhotosRef.current = [];
+              getFilterDataFun?.();
+              return true;
+            }
+            setToast({
+              top: 45,
+              text: t(res?.message || "Something went wrong"),
+              type: "error",
+              visible: true,
+            });
+            return false;
+          } catch (error: any) {
+            setToast({
+              top: 45,
+              text: ErrorHandle(error)?.message,
+              type: "error",
+              visible: true,
+            });
+            return false;
+          } finally {
+            setAaListLoading(false);
+          }
+        }}
+      />
 
       <AnimatedTooltip
         visible={tooltipVisible}

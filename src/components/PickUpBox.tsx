@@ -57,7 +57,12 @@ function PickUpBox({
   showScannerButton = false,
   onScannerPress,
   onParcelManualVerify,
-  is_whatsapp_btn = true
+  is_whatsapp_btn = true,
+  /** additional_address list selection */
+  selectableParcels = false,
+  selectedParcelIds = [],
+  onToggleParcelId,
+  onExpandChange,
 }: any) {
   const { t } = useTranslation();
   const { ErrorHandle } = useErrorHandle();
@@ -361,7 +366,11 @@ function PickUpBox({
                 paddingHorizontal: 10,
                 paddingVertical: 10,
               }}
-              onPress={() => setisCollapsed(!isCollapsed)}
+              onPress={() => {
+                const next = !isCollapsed;
+                setisCollapsed(next);
+                onExpandChange?.(next, OrderId, ItemData);
+              }}
             >
               <Image source={Images.down} style={{ width: 18, height: 18 }} />
             </TouchableOpacity>
@@ -409,6 +418,9 @@ function PickUpBox({
                       item_id: item?.id,
                       item,
                     })}
+                  selectable={selectableParcels}
+                  selected={(selectedParcelIds || []).map(String).includes(String(item?.id))}
+                  onToggleSelect={() => onToggleParcelId?.(item?.id)}
 
 
                 />

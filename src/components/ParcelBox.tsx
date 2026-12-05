@@ -33,6 +33,10 @@ type Props = {
   onPress?: () => void;
   showManualVerify?: boolean;
   onManualVerify?: () => void;
+  /** additional_address list: checkbox selection */
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: () => void;
 };
 
 type TooltipState = {
@@ -53,6 +57,9 @@ export default function ParcelBox({
   onPress,
   showManualVerify = false,
   onManualVerify,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
 }: Props) {
   const { t } = useTranslation();
   const { UserData, isGpsTracking, GloblyTypeSlide, setToast } = useContext(GlobalContextData);
@@ -242,8 +249,34 @@ const isCustomerCountryPrice = useCallback(
 
   return (
     <>
-      <Pressable style={[styles.container, isAddon && styles.addonContainer]}>
+      <Pressable
+        style={[styles.container, isAddon && styles.addonContainer]}
+        onPress={selectable ? onToggleSelect : onPress}
+      >
         <View style={[styles.LeftSection, isAddon && styles.addonLeftSection]}>
+          {selectable ? (
+            <Pressable
+              onPress={onToggleSelect}
+              hitSlop={8}
+              style={{
+                width: 22,
+                height: 22,
+                borderRadius: 4,
+                borderWidth: 2,
+                borderColor: selected ? Colors.primary : Colors.litegray,
+                backgroundColor: selected ? Colors.primary : Colors.white,
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginRight: 6,
+              }}
+            >
+              {selected ? (
+                <Text style={{ color: Colors.white, fontSize: 12, fontFamily: FONTS.Bold }}>
+                  ✓
+                </Text>
+              ) : null}
+            </Pressable>
+          ) : null}
           <View style={styles.NumberBox}>
             <Text style={styles.Text}>{index + 1}</Text>
           </View>
