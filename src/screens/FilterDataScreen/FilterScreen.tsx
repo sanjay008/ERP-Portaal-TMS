@@ -17,7 +17,12 @@ import PickUpBox from "@/src/components/PickUpBox";
 import SearchInput from "@/src/components/SearchInput";
 import TwoTypeButton from "@/src/components/TwoTypeButton";
 import { GlobalContextData } from "@/src/context/GlobalContext";
+import { setLatestPickupCameraSetData } from "@/src/context/ParcelVerifySessionContext";
 import { useParcelVerifyFlow } from "@/src/hooks/useParcelVerifyFlow";
+import {
+  lockParcelCameraCallback,
+  unlockParcelCameraCallback,
+} from "@/src/utils/parcelVerifyCameraReturn";
 import {
   aaLabelRequiresComment,
   aaLabelRequiresPhoto,
@@ -1578,21 +1583,26 @@ export default function FilterScreen({ navigation, route }: any) {
             }
           };
 
-          if (kind === "manco") {
-            setAaCommentVisible(true);
-            return;
-          }
-
+          // Manco: same No-parcel step after select → photo → comment
+          // (list already selected items via accordion checkboxes)
           if (aaLabelRequiresPhoto(label)) {
+            // Lock + register so CustomCamera runs this AA callback, not
+            // useParcelVerifyFlow's pickup handler (its comment modal can't submit AA).
+            lockParcelCameraCallback();
             const setData = async (data: any[]) => {
-              if (!(data?.length > 0)) return;
-              aaPhotosRef.current = data;
-              if (kind === "ophalen" || kind === "other") {
-                await runOphalen();
-                return;
+              try {
+                if (!(data?.length > 0)) return;
+                aaPhotosRef.current = data;
+                if (kind === "ophalen" || kind === "other") {
+                  await runOphalen();
+                  return;
+                }
+                setAaCommentVisible(true);
+              } finally {
+                unlockParcelCameraCallback();
               }
-              setAaCommentVisible(true);
             };
+            setLatestPickupCameraSetData(setData);
             setPickUpDataSave({ setData });
             navigation.navigate("Camera", { from: "Pickup" });
             return;

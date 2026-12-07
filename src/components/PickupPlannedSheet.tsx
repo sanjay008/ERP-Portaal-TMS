@@ -111,7 +111,16 @@ export default function PickupPlannedSheet({
 
   const showNextScan = !hasError && !(isAa && onlyCamera);
   const showCamera = !hasError;
-  const cameraCentered = isAa && onlyCamera && !hasError;
+
+  // Button layout: 1 → 100% | 2 → 50%/50% row | 3 → 100% each (stacked) | 4+ → 50% grid
+  const visibleButtonCount =
+    (showCamera ? 1 : 0) +
+    (!isAa ? 3 : 0) +
+    (showNextScan ? 1 : 0) +
+    (isAa ? 1 : 0);
+  const fullWidthButtons =
+    visibleButtonCount === 1 || visibleButtonCount === 3;
+  const btnLayout = { width: fullWidthButtons ? '100%' : '48.5%' } as const;
 
   return (
     <View style={styles.host} pointerEvents="box-none">
@@ -168,7 +177,7 @@ export default function PickupPlannedSheet({
                 style={({ pressed }) => [
                   styles.actionBtn,
                   styles.btnBlack,
-                  cameraCentered && styles.btnCameraCenter,
+                  btnLayout,
                   { opacity: pressed || loading ? 0.85 : 1 },
                 ]}
                 onPress={onPickupWithPhoto}
@@ -190,6 +199,7 @@ export default function PickupPlannedSheet({
                   style={({ pressed }) => [
                     styles.actionBtn,
                     styles.btnBlue,
+                    btnLayout,
                     { opacity: pressed || loading ? 0.85 : 1 },
                   ]}
                   onPress={onCancelAndNewScan}
@@ -204,6 +214,7 @@ export default function PickupPlannedSheet({
                   style={({ pressed }) => [
                     styles.actionBtn,
                     styles.btnGrey,
+                    btnLayout,
                     { opacity: pressed || loading ? 0.85 : 1 },
                   ]}
                   onPress={onCancelPickup}
@@ -221,6 +232,7 @@ export default function PickupPlannedSheet({
                 style={({ pressed }) => [
                   styles.actionBtn,
                   styles.btnGreen,
+                  btnLayout,
                   { opacity: pressed || loading ? 0.85 : 1 },
                 ]}
                 onPress={onPickupNextScan}
@@ -245,6 +257,7 @@ export default function PickupPlannedSheet({
                 style={({ pressed }) => [
                   styles.actionBtn,
                   styles.btnGrey,
+                  btnLayout,
                   { opacity: pressed || loading ? 0.85 : 1 },
                 ]}
                 onPress={onCancelPickup}
@@ -299,7 +312,10 @@ const styles = StyleSheet.create({
   },
   actions: {
     marginTop: 16,
-    gap: 10,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 10,
   },
   actionBtn: {
     minHeight: 48,
@@ -308,10 +324,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 14,
     paddingVertical: 12,
-  },
-  btnCameraCenter: {
-    alignSelf: 'center',
-    minWidth: '70%',
   },
   btnBlack: {
     backgroundColor: Colors.black,

@@ -57,8 +57,13 @@ export function isAaNotAtHomeLabel(label: any): boolean {
 /** Photo required before submit for this label (existing Details/Scanner rules). */
 export function aaLabelRequiresPhoto(label: any): boolean {
   const kind = getAaPickupLabelKind(label);
-  // Manco: comment path only — photo not forced (existing AA rule).
-  return kind === 'ophalen' || kind === 'close' || kind === 'niet_thuis';
+  // Manco: scanned/list-selected ids already chosen → photo then comment.
+  return (
+    kind === 'ophalen' ||
+    kind === 'close' ||
+    kind === 'niet_thuis' ||
+    kind === 'manco'
+  );
 }
 
 /** Comment modal required before specialty submit. */
@@ -223,7 +228,7 @@ type StatusUpdateArgs = {
  * Same endpoint/stack as Scanner StatusUpdateFun (ApiService + withDeviceMeta
  * + attachScanFreshCoords), adapted for AA multi-parcel:
  * - item_id as array → ApiService encodes item_id[0], item_id[1], …
- * - pickup_status = chosen label id (AA finish label; not used on single-scan pickup_dropoff)
+ * - multi_pickup_status = chosen label id (AA finish label; not used on single-scan pickup_dropoff)
  * - type = additional_address
  */
 export async function submitAdditionalAddressPickupStatus(
@@ -243,11 +248,15 @@ export async function submitAdditionalAddressPickupStatus(
     user_id: args.userData?.user?.id,
     order_id: args.orderId,
     item_id: itemIds,
-    pickup_status: args.pickupStatusId,
+    multi_pickup_status: args.pickupStatusId,
     type: args.type || 'additional_address',
   };
 
-  if (args.qrData != null) {
+  // multi_pickup_status=22 + type=additional_address → qr_data key NOT sent at all.
+  const skipQrData =
+    Number(payload.multi_pickup_status) === OPHALEN_PICKUP_LABEL_ID &&
+    payload.type === 'additional_address';
+  if (args.qrData != null && !skipQrData) {
     payload.qr_data =
       typeof args.qrData === 'string' ? args.qrData : JSON.stringify(args.qrData);
   }
@@ -261,7 +270,7 @@ export async function submitAdditionalAddressPickupStatus(
   logAaApi('AA PICKUP → REQUEST', {
     Endpoint: apiConstants.status_update,
     order_id: customData.order_id,
-    pickup_status: customData.pickup_status,
+    multi_pickup_status: customData.multi_pickup_status,
     item_id: itemIds,
     type: customData.type,
   });

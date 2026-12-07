@@ -2345,13 +2345,14 @@ const CommentFun = async (options?: { skipComment?: boolean }) => {
       return;
     }
 
-    // AA specialty: Close / Manco / Niet thuis after comment (no parcel re-select).
+    // AA specialty: Close / Manco / Niet thuis after comment
+    // (Manco uses already-scanned session ids — no re-select).
     const aaKind = aa.aaFlowKindRef.current;
     if (
       aa.isAa &&
       (aaKind === "close" || aaKind === "manco" || aaKind === "niet_thuis")
     ) {
-      if (aaKind !== "manco" && !AllSelectImage?.length) {
+      if (!AllSelectImage?.length) {
         setCommentError(t("Please take a photo"));
         return;
       }
@@ -3305,12 +3306,8 @@ commentFunRef.current = CommentFun;
             sessionItemIds: aa.aaSessionRef.current?.itemIds,
           });
 
-          if (kind === "manco") {
-            setComment(true);
-            return;
-          }
-
-          // Photo first for Ophalen / Close / Niet thuis
+          // Photo first for Ophalen / Close / Manco / Niet thuis
+          // Manco: scanned session ids already selected — skip NoParcelModal
           lockParcelCameraCallback();
           lockCameraProofBinding(
             aa.aaSessionRef.current?.orderData ??
@@ -3359,7 +3356,7 @@ commentFunRef.current = CommentFun;
                 return;
               }
 
-              // Close / Niet thuis → comment then specialty API
+              // Close / Manco / Niet thuis → comment then specialty API
               setComment(true);
             } finally {
               unlockParcelCameraCallback();

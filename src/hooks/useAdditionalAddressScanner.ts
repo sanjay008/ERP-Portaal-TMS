@@ -275,8 +275,8 @@ export function useAdditionalAddressScanner(args: {
         }
 
         console.log(
-          '[AA] Close/Manco — scanned item ids only (no remaining filter)',
-          itemIds,
+          '[AA] Close/Manco — submit item ids',
+          { kind, itemIds },
         );
 
         // Details BackOrderFun wire: ONE request, all scanned item_id[] → comment
