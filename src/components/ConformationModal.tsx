@@ -254,6 +254,21 @@ export default function ConformationModal({
 
   if (!IsVisible) return null;
 
+  const resolveBg = (value: any, fallback: string) => {
+    if (value == null || value === "") return fallback;
+    if (typeof value === "string") return value;
+    if (typeof value === "object" && value.backgroundColor) {
+      return value.backgroundColor;
+    }
+    return fallback;
+  };
+
+  const hasRightButton = Boolean(
+    RightButtonText != null && String(RightButtonText).trim() !== "",
+  );
+  const leftBg = resolveBg(LeftBGColor, Colors.Boxgray);
+  const rightBg = resolveBg(RightBgColor, Colors.Boxgray);
+
   return (
     <View style={styles.AbsoluteContainer}>
       {/* Backdrop */}
@@ -303,19 +318,19 @@ export default function ConformationModal({
             </View>
           </View>
 
-          <View style={styles.ButtonContainer}>
+          <View
+            style={[
+              styles.ButtonContainer,
+              !hasRightButton && { justifyContent: "center" },
+            ]}
+          >
             <TouchableOpacity
               style={[
                 styles.ButtonStyle,
+                styles.ButtonShadow,
                 {
-                  backgroundColor: LeftBGColor || Colors.Boxgray,
-                  width:
-                    RightButtonText !== "" && RightButtonText
-                      ? "48%"
-                      : "80%",
-                },
-                !(RightButtonText !== "" && RightButtonText) && {
-                  marginHorizontal: "auto",
+                  backgroundColor: leftBg,
+                  width: hasRightButton ? "48%" : "70%",
                 },
               ]}
               onPress={onClose}
@@ -325,38 +340,44 @@ export default function ConformationModal({
                   styles.ButtonText,
                   { color: LTextColor || Colors.black },
                 ]}
+                numberOfLines={1}
               >
                 {LeftButtonText || t("Cancel")}
               </Text>
             </TouchableOpacity>
 
-            {RightButtonText !== "" && RightButtonText && (
+            {hasRightButton ? (
               <TouchableOpacity
                 style={[
                   styles.ButtonStyle,
-                  { backgroundColor: RightBgColor || Colors.Boxgray },
+                  styles.ButtonShadow,
+                  {
+                    backgroundColor: rightBg,
+                    width: "48%",
+                  },
                 ]}
                 onPress={() => {
                   if (onPress) onPress();
                   onClose?.();
                 }}
               >
-                {RightButtonIcon && (
+                {RightButtonIcon ? (
                   <Image
                     source={RightButtonIcon}
                     style={{ width: 24, height: 24 }}
                   />
-                )}
+                ) : null}
                 <Text
                   style={[
                     styles.ButtonText,
                     { color: RTextColor || Colors.black },
                   ]}
+                  numberOfLines={1}
                 >
                   {RightButtonText || t("Okay")}
                 </Text>
               </TouchableOpacity>
-            )}
+            ) : null}
           </View>
         </View>
       </View>
@@ -369,8 +390,7 @@ export default function ConformationModal({
     backgroundColor: Colors.white,
     alignSelf: "center",
     borderRadius: 7,
-    overflow: "hidden",
-    // paddingVertical: 15,
+    overflow: "visible",
   },
   Icon: {
     width: 48,
@@ -385,6 +405,9 @@ export default function ConformationModal({
     alignItems: "center",
     gap: 15,
     paddingVertical: 10,
+    borderTopLeftRadius: 7,
+    borderTopRightRadius: 7,
+    overflow: "hidden",
   },
   Text: {
     fontFamily: FONTS.Medium,
@@ -394,21 +417,31 @@ export default function ConformationModal({
   ButtonContainer: {
     width: "100%",
     paddingHorizontal: 15,
-    paddingVertical: 15,
+    paddingVertical: 18,
     backgroundColor: Colors.white,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    borderBottomLeftRadius: 7,
+    borderBottomRightRadius: 7,
   },
   ButtonStyle: {
     width: "48%",
-    height: RFPercentage(6),
+    minHeight: RFPercentage(5.5),
+    paddingHorizontal: 10,
     backgroundColor: Colors.BtnBg,
-    borderRadius: 5,
+    borderRadius: 8,
     justifyContent: "center",
     alignItems: "center",
-    gap: 10,
-    flexDirection:'row',
+    gap: 8,
+    flexDirection: "row",
+  },
+  ButtonShadow: {
+    elevation: 1,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 1.5,
   },
   ButtonText: {
     fontSize: 15,

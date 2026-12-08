@@ -235,6 +235,8 @@ export function useAdditionalAddressScanner(args: {
       comment: string;
       qrData?: any;
       platform?: any;
+      /** pickup & next scan: status/missed API only — skip comment */
+      skipComment?: boolean;
     }) => {
       const session = aaSessionRef.current;
       const kind = aaFlowKindRef.current;
@@ -245,18 +247,21 @@ export function useAdditionalAddressScanner(args: {
       setAaSubmitLoading(true);
       try {
         // Details Niet thuis: comment → status_update(is_customer_not_at_home)
+        // skipComment: status API only (AA pickup & next scan).
         if (kind === 'niet_thuis') {
-          const commentRes = await submitAdditionalAddressComment({
-            userData: args.userData,
-            orderId: session.orderId,
-            comment: args.comment,
-          });
-          if (!Boolean(commentRes?.status)) {
-            return {
-              status: false,
-              message: commentRes?.message,
-              phase: 'comment',
-            };
+          if (!args.skipComment) {
+            const commentRes = await submitAdditionalAddressComment({
+              userData: args.userData,
+              orderId: session.orderId,
+              comment: args.comment,
+            });
+            if (!Boolean(commentRes?.status)) {
+              return {
+                status: false,
+                message: commentRes?.message,
+                phase: 'comment',
+              };
+            }
           }
           const res = await submitAdditionalAddressNotAtHome({
             userData: args.userData,
@@ -277,11 +282,11 @@ export function useAdditionalAddressScanner(args: {
 
         console.log(
           '[AA] Close/Manco — submit item ids',
-          { kind, itemIds },
+          { kind, itemIds, skipComment: Boolean(args.skipComment) },
         );
 
         // Manco (16): update-order-item-status with multi_pickup_status=16
-        // (type=additional_address, no qr_data) → then comment.
+        // (type=additional_address, no qr_data) → then comment (unless skipComment).
         // Close (64): Details BackOrderFun wire (missed/backorder) → comment.
         // Success = API status true for submitted scanned ids (ignore remaining_item).
         const res =
@@ -300,6 +305,10 @@ export function useAdditionalAddressScanner(args: {
                 itemLabel: resolveAaMissedItemLabel(session.orderData),
               });
         if (!Boolean(res?.status)) {
+          return { ...res, phase: kind };
+        }
+
+        if (args.skipComment) {
           return { ...res, phase: kind };
         }
 

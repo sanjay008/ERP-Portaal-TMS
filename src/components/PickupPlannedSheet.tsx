@@ -109,18 +109,40 @@ export default function PickupPlannedSheet({
     return null;
   }
 
-  const showNextScan = !hasError && !(isAa && onlyCamera);
+  // AA: when remaining finished (onlyCamera) hide "next & new scan" → 3 buttons.
+  const showNextScan = !hasError;
   const showCamera = !hasError;
+  const showCancelNewScan = !hasError && !(isAa && onlyCamera);
+  const showBackToMenu = true;
+  // AA 3-button (remaining done): Back to menu last.
+  const backToMenuLast = isAa && !showCancelNewScan;
 
   // Button layout: 1 → 100% | 2 → 50%/50% row | 3 → 100% each (stacked) | 4+ → 50% grid
   const visibleButtonCount =
     (showCamera ? 1 : 0) +
-    (!isAa ? 3 : 0) +
-    (showNextScan ? 1 : 0) +
-    (isAa ? 1 : 0);
+    (showCancelNewScan ? 1 : 0) +
+    (showBackToMenu ? 1 : 0) +
+    (showNextScan ? 1 : 0);
   const fullWidthButtons =
     visibleButtonCount === 1 || visibleButtonCount === 3;
   const btnLayout = { width: fullWidthButtons ? '100%' : '48.5%' } as const;
+
+  const backToMenuBtn = showBackToMenu ? (
+    <Pressable
+      style={({ pressed }) => [
+        styles.actionBtn,
+        styles.btnGrey,
+        btnLayout,
+        { opacity: pressed || loading ? 0.85 : 1 },
+      ]}
+      onPress={onCancelPickup}
+      disabled={loading}
+    >
+      <Text style={styles.btnTextDark}>
+        {isReadyForPickup && !isAa ? t('Go to menu') : t('Back to menu')}
+      </Text>
+    </Pressable>
+  ) : null;
 
   return (
     <View style={styles.host} pointerEvents="box-none">
@@ -184,48 +206,31 @@ export default function PickupPlannedSheet({
                 disabled={loading}
               >
                 <Text style={styles.btnTextLight}>
-                  {isAa
-                    ? t('Camera')
-                    : isReadyForPickup
-                      ? t('Ready met foto')
-                      : t('pickup with photo')}
+                  {isReadyForPickup && !isAa
+                    ? t('Ready met foto')
+                    : t('pickup with photo')}
                 </Text>
               </Pressable>
             ) : null}
 
-            {!isAa ? (
-              <>
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.actionBtn,
-                    styles.btnBlue,
-                    btnLayout,
-                    { opacity: pressed || loading ? 0.85 : 1 },
-                  ]}
-                  onPress={onCancelAndNewScan}
-                  disabled={loading}
-                >
-                  <Text style={styles.btnTextLight}>
-                    {t('Cancel & new scan')}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.actionBtn,
-                    styles.btnGrey,
-                    btnLayout,
-                    { opacity: pressed || loading ? 0.85 : 1 },
-                  ]}
-                  onPress={onCancelPickup}
-                  disabled={loading}
-                >
-                  <Text style={styles.btnTextDark}>
-                    {isReadyForPickup ? t('Go to menu') : t('Back to menu')}
-                  </Text>
-                </Pressable>
-              </>
+            {showCancelNewScan ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.actionBtn,
+                  styles.btnBlue,
+                  btnLayout,
+                  { opacity: pressed || loading ? 0.85 : 1 },
+                ]}
+                onPress={onCancelAndNewScan}
+                disabled={loading}
+              >
+                <Text style={styles.btnTextLight}>
+                  {isAa ? t('next & new scan') : t('Cancel & new scan')}
+                </Text>
+              </Pressable>
             ) : null}
+
+            {!backToMenuLast ? backToMenuBtn : null}
 
             {showNextScan ? (
               <Pressable
@@ -242,30 +247,15 @@ export default function PickupPlannedSheet({
                   <ActivityIndicator color={Colors.white} />
                 ) : (
                   <Text style={styles.btnTextLight}>
-                    {isAa
-                      ? t('Next Scan')
-                      : isReadyForPickup
-                        ? t('Ready volgende scan')
-                        : t('pickup & next scan')}
+                    {isReadyForPickup && !isAa
+                      ? t('Ready volgende scan')
+                      : t('pickup & next scan')}
                   </Text>
                 )}
               </Pressable>
             ) : null}
 
-            {isAa ? (
-              <Pressable
-                style={({ pressed }) => [
-                  styles.actionBtn,
-                  styles.btnGrey,
-                  btnLayout,
-                  { opacity: pressed || loading ? 0.85 : 1 },
-                ]}
-                onPress={onCancelPickup}
-                disabled={loading}
-              >
-                <Text style={styles.btnTextDark}>{t('Back to menu')}</Text>
-              </Pressable>
-            ) : null}
+            {backToMenuLast ? backToMenuBtn : null}
           </View>
         </ScrollView>
       </Animated.View>

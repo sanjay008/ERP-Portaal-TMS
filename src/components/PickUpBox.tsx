@@ -81,6 +81,7 @@ function PickUpBox({
     () => getContrastColor(statusBg, "#000000"),
     [statusBg],
   );
+console.log("==================",ItemData);
 
   const getDirectDropboxLink = (sharedLink: string) => {
     if (!sharedLink) return "";
@@ -486,7 +487,7 @@ function PickUpBox({
       {!!external_order_id && (
         <View style={[styles.labelContainer, { width: "100%", marginTop: 10 }]}>
           <Text style={styles.labelText}>
-            {t("Easytrans")} - {external_order_id}
+            {ItemData?.external_platform || t("Easytrans")} - {external_order_id}
           </Text>
         </View>
       )}
@@ -609,6 +610,7 @@ const styles = StyleSheet.create({
     color: Colors.white,
     fontFamily: FONTS.Medium,
     lineHeight: 20,
+    textTransform:"capitalize"
   },
   NumberBox: {
     width: 40,

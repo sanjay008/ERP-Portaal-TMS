@@ -368,6 +368,8 @@ export default function ScannerScreens({ navigation, route }: any) {
     slideType: type,
     globalType: GloblyTypeSlide,
   });
+  /** AA: pickup & next scan → label sheet → direct API (no photo/comment). */
+  const aaDirectApiRef = useRef(false);
 
   useEffect(() => {
     selectCurrentDeliveryLabelRef.current = SelectCurrentDeliveryLabel;
@@ -1263,8 +1265,8 @@ export default function ScannerScreens({ navigation, route }: any) {
                 setLastDetectedBarcode("");
                 restartScannerPreview();
               },
-              LButtonStyle: { backgroundColor: Colors.Boxgray },
-              RButtonStyle: { backgroundColor: Colors.primary },
+              LButtonStyle: Colors.Boxgray,
+              RButtonStyle: Colors.primary,
               LColor: Colors.black,
               RColor: Colors.white,
             });
@@ -1664,8 +1666,9 @@ export default function ScannerScreens({ navigation, route }: any) {
   };
 
   const handlePickupWithPhoto = useCallback(() => {
-    // AA: Camera = finish scanning → open pickup status labels (photo later per label).
+    // AA: pickup with photo → labels → photo/comment per label (same as old Camera).
     if (aa.isAa) {
+      aaDirectApiRef.current = false;
       pickupPlannedModalPendingRef.current = false;
       setPickupPlannedSheetOpen((prev) => ({ ...prev, visible: false }));
       pendingPickupScanRef.current = null;
@@ -1722,19 +1725,14 @@ export default function ScannerScreens({ navigation, route }: any) {
   ]);
 
   const handlePickupNextScan = useCallback(async () => {
-    // AA: Next Scan only continues scanning — no status_update yet.
+    // AA: pickup & next scan → labels → direct API (no photo/comment).
+    // Continue scanning = Cancel & new scan (session kept).
     if (aa.isAa) {
+      aaDirectApiRef.current = true;
       pickupPlannedModalPendingRef.current = false;
-      setPickupPlannedSheetOpen({
-        visible: false,
-        orderData: null,
-        scanPayload: null,
-        errorMessage: null,
-      });
+      setPickupPlannedSheetOpen((prev) => ({ ...prev, visible: false }));
       pendingPickupScanRef.current = null;
-      lastDetectedBarcodeRef.current = "";
-      setLastDetectedBarcode("");
-      restartScannerPreview();
+      aa.openAaLabelSheet();
       return;
     }
 
@@ -3292,21 +3290,77 @@ commentFunRef.current = CommentFun;
         labels={PickupLabels || []}
         loading={aa.aaSubmitLoading}
         onClose={() => {
+          // Direct API popup closed without save → clear stored AA scan session.
+          const wasDirectApi = aaDirectApiRef.current;
+          aaDirectApiRef.current = false;
           aa.closeAaLabelSheet();
+          if (wasDirectApi) {
+            aa.clearAaSession();
+          }
           restartScannerPreview();
         }}
         onConfirm={async (label) => {
           const selected = aa.selectAaLabel(label);
           const kind = selected.kind;
+          const directApi = aaDirectApiRef.current;
           console.log("[AA] label selected", {
             id: label?.id,
             kind,
+            directApi,
             itemIds: selected.itemIds,
             item_count: selected.itemIds?.length ?? 0,
             sessionItemIds: aa.aaSessionRef.current?.itemIds,
           });
 
-          // Photo first for Ophalen / Close / Manco / Niet thuis
+          // pickup & next scan: choose label → direct API (no photo/comment)
+          if (directApi) {
+            setIsLoading(true);
+            try {
+              let res: any;
+              if (kind === "ophalen" || kind === "other") {
+                res = await aa.submitAaOphalen(UserData, QRData);
+              } else {
+                res = await aa.submitAaSpecialty({
+                  userData: UserData,
+                  comment: "",
+                  qrData: QRData,
+                  skipComment: true,
+                });
+              }
+              if (Boolean(res?.status)) {
+                setToast({
+                  top: 45,
+                  text: t(res?.message || "Success"),
+                  type: "success",
+                  visible: true,
+                });
+                setAllSelectImage([]);
+                setPickUpDataSave(null);
+                aaDirectApiRef.current = false;
+                aa.clearAaSession();
+                navigation.goBack();
+              } else {
+                setToast({
+                  top: 45,
+                  text: t(res?.message || "Something went wrong"),
+                  type: "error",
+                  visible: true,
+                });
+              }
+            } catch (error: any) {
+              setToast({
+                top: 45,
+                text: ErrorHandle(error)?.message,
+                type: "error",
+                visible: true,
+              });
+            } finally {
+              setIsLoading(false);
+            }
+            return;
+          }
+
+          // pickup with photo: Photo first for Ophalen / Close / Manco / Niet thuis
           // Manco: scanned session ids already selected — skip NoParcelModal
           lockParcelCameraCallback();
           lockCameraProofBinding(
