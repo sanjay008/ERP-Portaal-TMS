@@ -14,6 +14,7 @@ import {
   getAdditionalAddressRemainingAfterScan,
   isAdditionalAddressType,
   isLastAdditionalAddressParcel,
+  MANCO_PICKUP_LABEL_ID,
   resolveAaMissedItemLabel,
   submitAdditionalAddressComment,
   submitAdditionalAddressMissedBackorder,
@@ -279,14 +280,25 @@ export function useAdditionalAddressScanner(args: {
           { kind, itemIds },
         );
 
-        // Details BackOrderFun wire: ONE request, all scanned item_id[] → comment
+        // Manco (16): update-order-item-status with multi_pickup_status=16
+        // (type=additional_address, no qr_data) → then comment.
+        // Close (64): Details BackOrderFun wire (missed/backorder) → comment.
         // Success = API status true for submitted scanned ids (ignore remaining_item).
-        const res = await submitAdditionalAddressMissedBackorder({
-          userData: args.userData,
-          orderId: session.orderId,
-          itemIds,
-          itemLabel: resolveAaMissedItemLabel(session.orderData),
-        });
+        const res =
+          kind === 'manco'
+            ? await submitAdditionalAddressPickupStatus({
+                userData: args.userData,
+                orderId: session.orderId,
+                itemIds,
+                pickupStatusId: MANCO_PICKUP_LABEL_ID,
+                type: 'additional_address',
+              })
+            : await submitAdditionalAddressMissedBackorder({
+                userData: args.userData,
+                orderId: session.orderId,
+                itemIds,
+                itemLabel: resolveAaMissedItemLabel(session.orderData),
+              });
         if (!Boolean(res?.status)) {
           return { ...res, phase: kind };
         }

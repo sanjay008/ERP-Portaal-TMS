@@ -28,6 +28,7 @@ import {
   aaLabelRequiresPhoto,
   getAaPickupLabelKind,
   isAdditionalAddressType,
+  MANCO_PICKUP_LABEL_ID,
   resolveAaMissedItemLabel,
   submitAdditionalAddressMissedBackorder,
   submitAdditionalAddressNotAtHome,
@@ -1403,7 +1404,9 @@ export default function FilterScreen({ navigation, route }: any) {
                   : `order-${item?.id ?? index}`
               }
               renderItem={({ item, index }) => {
-                if (item?.row_type === 'additional_address' && !isAaList) {
+                // Stop rows (row_type additional_address): AdditionalStopBox, no checkbox
+                // (same as pickup_dropoff). Orders keep the AA accordion + checkbox flow.
+                if (item?.row_type === 'additional_address') {
                   return <AdditionalStopBox item={item} index={index} />;
                 }
 
@@ -1651,13 +1654,23 @@ export default function FilterScreen({ navigation, route }: any) {
                 type: "additional_address",
               });
             } else {
-              // Details BackOrderFun: missed_backorder → comment
-              res = await submitAdditionalAddressMissedBackorder({
-                userData: UserData,
-                orderId,
-                itemIds: aaSelectedIds,
-                itemLabel: resolveAaMissedItemLabel(aaOrderSnapshot),
-              });
+              // Manco (16): update-order-item-status (multi_pickup_status=16, no qr_data)
+              // Close (64): Details BackOrderFun missed_backorder → then comment
+              res =
+                kind === "manco"
+                  ? await submitAdditionalAddressPickupStatus({
+                      userData: UserData,
+                      orderId,
+                      itemIds: aaSelectedIds,
+                      pickupStatusId: MANCO_PICKUP_LABEL_ID,
+                      type: "additional_address",
+                    })
+                  : await submitAdditionalAddressMissedBackorder({
+                      userData: UserData,
+                      orderId,
+                      itemIds: aaSelectedIds,
+                      itemLabel: resolveAaMissedItemLabel(aaOrderSnapshot),
+                    });
               if (!Boolean(res?.status)) {
                 setToast({
                   top: 45,

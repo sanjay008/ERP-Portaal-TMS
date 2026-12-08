@@ -252,9 +252,12 @@ export async function submitAdditionalAddressPickupStatus(
     type: args.type || 'additional_address',
   };
 
-  // multi_pickup_status=22 + type=additional_address → qr_data key NOT sent at all.
+  // multi_pickup_status=22 (Ophalen) or 16 (Manco) + type=additional_address
+  // → qr_data key NOT sent at all.
+  const pickupStatusNum = Number(payload.multi_pickup_status);
   const skipQrData =
-    Number(payload.multi_pickup_status) === OPHALEN_PICKUP_LABEL_ID &&
+    (pickupStatusNum === OPHALEN_PICKUP_LABEL_ID ||
+      pickupStatusNum === MANCO_PICKUP_LABEL_ID) &&
     payload.type === 'additional_address';
   if (args.qrData != null && !skipQrData) {
     payload.qr_data =
