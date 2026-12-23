@@ -852,10 +852,10 @@ export default function CustomCamera({ navigation, route }: any) {
         mode={isVideoMode ? "video" : "picture"}
       />
 
-      {(isCameraSwitching || isPickingGallery || isTakingPhoto || isDoneSubmitting) && (
+      {(isCameraSwitching || isDoneSubmitting) && (
         <View style={styles.switchingOverlay}>
           <ActivityIndicator size="small" color={Colors.white} />
-          {isPickingGallery || isTakingPhoto || isDoneSubmitting ? (
+          {isDoneSubmitting ? (
             <Text style={styles.pickingText}>{t("Loading...")}</Text>
           ) : null}
         </View>
