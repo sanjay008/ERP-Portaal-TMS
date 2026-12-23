@@ -714,7 +714,14 @@ export default function HomeScreens({ navigation, route }: any) {
           const slide = aaChoiceModal.slideItem;
           setAaChoiceModal({ visible: false, slideItem: null });
           if (slide) {
-            navigation.navigate("Scanner", { item: slide });
+            navigation.navigate("Scanner", { item: slide, aaFlow: "scanner" });
+          }
+        }}
+        onOpenBulkPickup={() => {
+          const slide = aaChoiceModal.slideItem;
+          setAaChoiceModal({ visible: false, slideItem: null });
+          if (slide) {
+            navigation.navigate("Scanner", { item: slide, aaFlow: "bulk" });
           }
         }}
         onOpenOrderList={() => {

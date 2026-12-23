@@ -26,6 +26,7 @@ type Props = {
   title?: string;
   onClose: () => void;
   onOpenScanner: () => void;
+  onOpenBulkPickup: () => void;
   onOpenOrderList: () => void;
 };
 
@@ -38,6 +39,7 @@ export default function AdditionalAddressChoiceSheet({
   title,
   onClose,
   onOpenScanner,
+  onOpenBulkPickup,
   onOpenOrderList,
 }: Props) {
   const { t } = useTranslation();
@@ -154,6 +156,29 @@ export default function AdditionalAddressChoiceSheet({
             <Pressable
               style={({ pressed }) => [
                 styles.actionCard,
+                styles.actionBulk,
+                pressed && styles.actionPressed,
+              ]}
+              onPress={onOpenBulkPickup}
+              accessibilityRole="button"
+            >
+              <View style={[styles.iconWrap, styles.iconWrapBulk]}>
+                <Ionicons name="layers-outline" size={26} color={Colors.white} />
+              </View>
+              <View style={styles.actionTextWrap}>
+                <Text style={styles.actionTitleLight}>{t('Bulk Pickup')}</Text>
+                <Text style={styles.actionHintLight}>
+                  {t('Scan → pickup → scan → pickup')}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={20} color={Colors.white} />
+            </Pressable>
+          </Animated.View>
+
+          <Animated.View entering={FadeInDown.delay(160).duration(280)}>
+            <Pressable
+              style={({ pressed }) => [
+                styles.actionCard,
                 styles.actionSecondary,
                 pressed && styles.actionPressed,
               ]}
@@ -264,6 +289,9 @@ const styles = StyleSheet.create({
   actionPrimary: {
     backgroundColor: Colors.primary,
   },
+  actionBulk: {
+    backgroundColor: Colors.black,
+  },
   actionSecondary: {
     backgroundColor: Colors.primaryopacity,
     borderWidth: 1,
@@ -282,6 +310,9 @@ const styles = StyleSheet.create({
   },
   iconWrapPrimary: {
     backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  iconWrapBulk: {
+    backgroundColor: 'rgba(255,255,255,0.14)',
   },
   iconWrapSecondary: {
     backgroundColor: Colors.white,

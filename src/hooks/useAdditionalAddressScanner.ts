@@ -21,6 +21,7 @@ import {
   submitAdditionalAddressNotAtHome,
   submitAdditionalAddressPickupStatus,
   type AdditionalAddressSession,
+  type AaFlowType,
   type AaPickupLabelKind,
   type PickupLabel,
 } from '@/src/utils/additionalAddressPickup';
@@ -31,8 +32,11 @@ export type AaWrongOrderChoice = 'cancel' | 'reset' | null;
 export function useAdditionalAddressScanner(args: {
   slideType?: string | null;
   globalType?: string | null;
+  flowType?: AaFlowType;
 }) {
   const isAa = isAdditionalAddressType(args.slideType, args.globalType);
+  const flowType: AaFlowType = args.flowType || 'scanner';
+  const isAaBulk = isAa && flowType === 'bulk';
 
   const [aaSession, setAaSession] = useState<AdditionalAddressSession | null>(
     null,
@@ -119,7 +123,7 @@ export function useAdditionalAddressScanner(args: {
           ctx.itemId,
           ctx.orderData,
           ctx.verifyApiData,
-          'scanner',
+          flowType,
         );
       } else {
         // Same order: append; never replace the whole list.
@@ -148,7 +152,7 @@ export function useAdditionalAddressScanner(args: {
         item_count: next?.itemIds?.length ?? 0,
       });
     },
-    [isAa, publishSession],
+    [isAa, flowType, publishSession],
   );
 
   /**
@@ -334,6 +338,8 @@ export function useAdditionalAddressScanner(args: {
 
   return {
     isAa,
+    isAaBulk,
+    flowType,
     aaSession,
     aaSessionRef,
     aaLabelSheetVisible,

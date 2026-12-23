@@ -15,6 +15,7 @@ import PickupLabelSheet from "@/src/components/PickupLabelSheet";
 import PickupPlannedSheet from "@/src/components/PickupPlannedSheet";
 import ScannerInfoModal from "@/src/components/ScannerInfoModal";
 import { useAdditionalAddressScanner } from "@/src/hooks/useAdditionalAddressScanner";
+import { OPHALEN_PICKUP_LABEL_ID } from "@/src/utils/additionalAddressPickup";
 import SecondCustomModal from "@/src/components/SecondCustomModal";
 import SignatureModal from "@/src/components/SignatureModal";
 import VerifyErrorSheet from "@/src/components/VerifyErrorSheet";
@@ -170,6 +171,7 @@ export default function ScannerScreens({ navigation, route }: any) {
     item,
     is_scan = true,
     restrictedOrderId = null,
+    aaFlow = "scanner",
   } = route?.params ?? {};
   const [ItemsData, setItemsData] = useState(item);
   const [isNoParcelFlow, setIsNoParcelFlow] = useState(false);
@@ -367,6 +369,7 @@ export default function ScannerScreens({ navigation, route }: any) {
   const aa = useAdditionalAddressScanner({
     slideType: type,
     globalType: GloblyTypeSlide,
+    flowType: aaFlow === "bulk" ? "bulk" : "scanner",
   });
   /** AA: pickup & next scan → label sheet → direct API (no photo/comment). */
   const aaDirectApiRef = useRef(false);
@@ -1666,6 +1669,8 @@ export default function ScannerScreens({ navigation, route }: any) {
   };
 
   const handlePickupWithPhoto = useCallback(() => {
+    // AA Bulk: no photo / no 4-option path.
+    if (aa.isAaBulk) return;
     // AA: pickup with photo → labels → photo/comment per label (same as old Camera).
     if (aa.isAa) {
       aaDirectApiRef.current = false;
@@ -1725,8 +1730,54 @@ export default function ScannerScreens({ navigation, route }: any) {
   ]);
 
   const handlePickupNextScan = useCallback(async () => {
-    // AA: pickup & next scan → labels → direct API (no photo/comment).
-    // Continue scanning = Cancel & new scan (session kept).
+    // AA Bulk: pickup & next scan → Ophalen API directly (no 4-option popup)
+    // then continue scanning (scan → pickup → scan → pickup).
+    if (aa.isAaBulk) {
+      aa.freezeSubmitItemIds();
+      aa.aaPendingLabelRef.current = { id: OPHALEN_PICKUP_LABEL_ID };
+      aa.aaFlowKindRef.current = "ophalen";
+      pickupPlannedModalPendingRef.current = false;
+      setPickupPlannedSheetOpen((prev) => ({ ...prev, visible: false }));
+      pendingPickupScanRef.current = null;
+      setIsLoading(true);
+      try {
+        const res: any = await aa.submitAaOphalen(UserData, QRData);
+        if (Boolean(res?.status)) {
+          setToast({
+            top: 45,
+            text: t(res?.message || "Success"),
+            type: "success",
+            visible: true,
+          });
+          aa.clearAaSession();
+          lastDetectedBarcodeRef.current = "";
+          setLastDetectedBarcode("");
+          restartScannerPreview();
+        } else {
+          setToast({
+            top: 45,
+            text: t(res?.message || "Something went wrong"),
+            type: "error",
+            visible: true,
+          });
+          restartScannerPreview();
+        }
+      } catch (error: any) {
+        setToast({
+          top: 45,
+          text: ErrorHandle(error)?.message,
+          type: "error",
+          visible: true,
+        });
+        restartScannerPreview();
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
+
+    // AA scanner: pickup & next scan → labels → direct API (no photo/comment).
+    // Continue scanning = next & new scan (session kept).
     if (aa.isAa) {
       aaDirectApiRef.current = true;
       pickupPlannedModalPendingRef.current = false;
@@ -1749,7 +1800,16 @@ export default function ScannerScreens({ navigation, route }: any) {
     });
     pendingPickupScanRef.current = null;
     await StatusUpdateFun(scanData, true);
-  }, [aa.isAa, PickupPlannedSheetOpen.scanPayload, StatusUpdateFun]);
+  }, [
+    aa,
+    UserData,
+    QRData,
+    t,
+    ErrorHandle,
+    restartScannerPreview,
+    PickupPlannedSheetOpen.scanPayload,
+    StatusUpdateFun,
+  ]);
 
   const GetScanedOrderDataLatestFun = async (data: any) => {
     setDataLoader(true);
@@ -3281,6 +3341,7 @@ commentFunRef.current = CommentFun;
         }}
         onPickupNextScan={handlePickupNextScan}
         additionalAddressMode={aa.isAa}
+        bulkMode={aa.isAaBulk}
         onlyCamera={aa.isAa ? aa.getAaOnlyCamera() : false}
         scannedCount={aa.aaSession?.itemIds?.length ?? 0}
       />

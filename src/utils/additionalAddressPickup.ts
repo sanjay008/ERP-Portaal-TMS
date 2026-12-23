@@ -30,7 +30,7 @@ export type AaPickupLabelKind =
   | 'close'
   | 'other';
 
-export type AaFlowType = 'scanner' | 'order_list';
+export type AaFlowType = 'scanner' | 'order_list' | 'bulk';
 
 export function getAaPickupLabelKind(label: any): AaPickupLabelKind {
   const id = Number(label?.id);

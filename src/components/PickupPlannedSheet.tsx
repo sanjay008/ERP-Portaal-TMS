@@ -39,6 +39,8 @@ type Props = {
   onPickupNextScan: () => void;
   /** additional_address: Next Scan + Camera (Camera = finish → labels) */
   additionalAddressMode?: boolean;
+  /** AA Bulk Pickup: no photo button, no 4-option popup path */
+  bulkMode?: boolean;
   /** When every remaining parcel is already in the AA session — Camera only */
   onlyCamera?: boolean;
   scannedCount?: number;
@@ -54,6 +56,7 @@ export default function PickupPlannedSheet({
   onCancelPickup,
   onPickupNextScan,
   additionalAddressMode = false,
+  bulkMode = false,
   onlyCamera = false,
   scannedCount = 0,
 }: Props) {
@@ -109,13 +112,15 @@ export default function PickupPlannedSheet({
     return null;
   }
 
-  // AA: when remaining finished (onlyCamera) hide "next & new scan" → 3 buttons.
+  // AA normal: 4 buttons. AA bulk: no photo → 3 buttons.
+  // Remaining finished (onlyCamera): hide "next & new scan".
   const showNextScan = !hasError;
-  const showCamera = !hasError;
+  const showCamera = !hasError && !(isAa && bulkMode);
   const showCancelNewScan = !hasError && !(isAa && onlyCamera);
   const showBackToMenu = true;
-  // AA 3-button (remaining done): Back to menu last.
-  const backToMenuLast = isAa && !showCancelNewScan;
+  // AA 3-button layouts (bulk or remaining done): Back to menu last.
+  const backToMenuLast =
+    isAa && (bulkMode || !showCancelNewScan || !showCamera);
 
   // Button layout: 1 → 100% | 2 → 50%/50% row | 3 → 100% each (stacked) | 4+ → 50% grid
   const visibleButtonCount =
@@ -140,6 +145,46 @@ export default function PickupPlannedSheet({
     >
       <Text style={styles.btnTextDark}>
         {isReadyForPickup && !isAa ? t('Go to menu') : t('Back to menu')}
+      </Text>
+    </Pressable>
+  ) : null;
+
+  const pickupNextScanBtn = showNextScan ? (
+    <Pressable
+      style={({ pressed }) => [
+        styles.actionBtn,
+        styles.btnGreen,
+        btnLayout,
+        { opacity: pressed || loading ? 0.85 : 1 },
+      ]}
+      onPress={onPickupNextScan}
+      disabled={loading}
+    >
+      {loading ? (
+        <ActivityIndicator color={Colors.white} />
+      ) : (
+        <Text style={styles.btnTextLight}>
+          {isReadyForPickup && !isAa
+            ? t('Ready volgende scan')
+            : t('pickup & next scan')}
+        </Text>
+      )}
+    </Pressable>
+  ) : null;
+
+  const nextNewScanBtn = showCancelNewScan ? (
+    <Pressable
+      style={({ pressed }) => [
+        styles.actionBtn,
+        styles.btnBlue,
+        btnLayout,
+        { opacity: pressed || loading ? 0.85 : 1 },
+      ]}
+      onPress={onCancelAndNewScan}
+      disabled={loading}
+    >
+      <Text style={styles.btnTextLight}>
+        {isAa ? t('next & new scan') : t('Cancel & new scan')}
       </Text>
     </Pressable>
   ) : null;
@@ -194,6 +239,9 @@ export default function PickupPlannedSheet({
           ) : null}
 
           <View style={styles.actions}>
+            {/* Bulk: pickup & next scan first */}
+            {isAa && bulkMode ? pickupNextScanBtn : null}
+
             {showCamera ? (
               <Pressable
                 style={({ pressed }) => [
@@ -213,47 +261,11 @@ export default function PickupPlannedSheet({
               </Pressable>
             ) : null}
 
-            {showCancelNewScan ? (
-              <Pressable
-                style={({ pressed }) => [
-                  styles.actionBtn,
-                  styles.btnBlue,
-                  btnLayout,
-                  { opacity: pressed || loading ? 0.85 : 1 },
-                ]}
-                onPress={onCancelAndNewScan}
-                disabled={loading}
-              >
-                <Text style={styles.btnTextLight}>
-                  {isAa ? t('next & new scan') : t('Cancel & new scan')}
-                </Text>
-              </Pressable>
-            ) : null}
+            {nextNewScanBtn}
 
             {!backToMenuLast ? backToMenuBtn : null}
 
-            {showNextScan ? (
-              <Pressable
-                style={({ pressed }) => [
-                  styles.actionBtn,
-                  styles.btnGreen,
-                  btnLayout,
-                  { opacity: pressed || loading ? 0.85 : 1 },
-                ]}
-                onPress={onPickupNextScan}
-                disabled={loading}
-              >
-                {loading ? (
-                  <ActivityIndicator color={Colors.white} />
-                ) : (
-                  <Text style={styles.btnTextLight}>
-                    {isReadyForPickup && !isAa
-                      ? t('Ready volgende scan')
-                      : t('pickup & next scan')}
-                  </Text>
-                )}
-              </Pressable>
-            ) : null}
+            {!(isAa && bulkMode) ? pickupNextScanBtn : null}
 
             {backToMenuLast ? backToMenuBtn : null}
           </View>
