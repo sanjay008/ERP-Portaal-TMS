@@ -243,6 +243,7 @@ export function useParcelVerifyFlow({
         itemsData,
       });
       cameraProofBindingRef.current = binding;
+      proofQueuedFromCameraRef.current = false;
       if (!binding && __DEV__) {
         console.warn('[ProofBind] failed to lock order_id before Camera');
       }
@@ -253,6 +254,9 @@ export function useParcelVerifyFlow({
 
   const queueCameraProofImages = useCallback(
     (data: unknown, source: string): boolean => {
+      if (proofQueuedFromCameraRef.current) {
+        return true;
+      }
       const binding = cameraProofBindingRef.current;
       const queued = appendBoundProofToQueue(
         setLocalImagesUploadbeforeData,

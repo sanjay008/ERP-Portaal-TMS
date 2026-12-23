@@ -571,6 +571,7 @@ export default function ScannerScreens({ navigation, route }: any) {
         itemsData: ItemsData,
       });
       cameraProofBindingRef.current = binding;
+      proofQueuedFromCameraRef.current = false;
       if (!binding && __DEV__) {
         console.warn("[ProofBind] Scanner failed to lock order_id before Camera");
       }
@@ -581,6 +582,9 @@ export default function ScannerScreens({ navigation, route }: any) {
 
   const queueCameraProofImages = useCallback(
     (data: unknown, source: string): boolean => {
+      if (proofQueuedFromCameraRef.current) {
+        return true;
+      }
       const queued = appendBoundProofToQueue(
         setLocalImagesUploadbeforeData,
         cameraProofBindingRef.current,

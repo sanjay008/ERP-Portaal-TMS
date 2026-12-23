@@ -24,12 +24,15 @@ const STORAGE_API_QUEUE_KEY = "DROPBOX_API_QUEUE";
 const STORAGE_API_ERROR_KEY = "FAILED_API_QUEUE";
 const API_RETRY_DELAY_MS = 2 * 60 * 1000;
 const LOCAL_RETRY_DELAY_MS = 2 * 60 * 1000;
+const MAX_SAME_ERROR_ATTEMPTS = 2;
 
 const EXTENSION_TO_MIME: Record<string, string> = {
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
   png: "image/png",
   webp: "image/webp",
+  heic: "image/heic",
+  heif: "image/heif",
   svg: "image/svg+xml",
   pdf: "application/pdf",
   doc: "application/msword",
@@ -64,7 +67,14 @@ type UploadSingleFileOutcome =
   | { ok: true; data: FileUploadResult }
   | { ok: false; error: string; file: string; userMessage: string };
 
-export interface LocalUploadItem {
+export interface UploadRetryState {
+  lastError?: string;
+  sameErrorCount?: number;
+  pausedUntil?: number;
+  errorApiSentFor?: string;
+}
+
+export interface LocalUploadItem extends UploadRetryState {
   order_id: number | null;
   image_data: string[];
   item_id: number | null;
@@ -79,7 +89,7 @@ export interface LocalUploadItem {
   parcel_count?: number | null;
 }
 
-export interface DropboxQueueItem {
+export interface DropboxQueueItem extends UploadRetryState {
   order_id: number | null;
   image_data: FileUploadResult[];
   item_id: number | null;
@@ -96,6 +106,98 @@ const sanitizeFileUri = (uri: string): string => {
   if (!uri) return "unknown";
   const parts = uri.split("/");
   return parts[parts.length - 1]?.replace(/\+/g, "_") || "unknown";
+};
+
+const normalizeRetryError = (message: string | null | undefined): string => {
+  const trimmed = String(message || "unknown_error").trim();
+  return trimmed || "unknown_error";
+};
+
+const nextLocalMidnightMs = (): number => {
+  const next = new Date();
+  next.setHours(24, 0, 0, 0);
+  return next.getTime();
+};
+
+const isRetryPaused = (item: UploadRetryState | null | undefined): boolean =>
+  typeof item?.pausedUntil === "number" && Date.now() < item.pausedUntil;
+
+const isHeicUnsupportedRetryError = (message?: string): boolean => {
+  const normalized = String(message || "").toLowerCase();
+  return (
+    normalized.includes("unsupported file type") &&
+    (normalized.includes(".heic") || normalized.includes(".heif"))
+  );
+};
+
+const clearExpiredRetryPause = <T extends UploadRetryState>(item: T): T => {
+  const pauseExpired = item.pausedUntil != null && Date.now() >= item.pausedUntil;
+  const heicNowAllowed = isHeicUnsupportedRetryError(item.lastError);
+  if (!pauseExpired && !heicNowAllowed) return item;
+  return {
+    ...item,
+    lastError: undefined,
+    sameErrorCount: 0,
+    pausedUntil: undefined,
+    errorApiSentFor: undefined,
+  };
+};
+
+const applySameErrorFailure = <T extends UploadRetryState>(
+  item: T,
+  errorMessage: string,
+): T => {
+  const normalized = normalizeRetryError(errorMessage);
+  const sameError = item.lastError === normalized;
+  const nextCount = sameError ? (item.sameErrorCount || 0) + 1 : 1;
+  const shouldPause = sameError && nextCount >= MAX_SAME_ERROR_ATTEMPTS;
+
+  return {
+    ...item,
+    lastError: normalized,
+    sameErrorCount: nextCount,
+    pausedUntil: shouldPause ? nextLocalMidnightMs() : undefined,
+  };
+};
+
+const shouldSendErrorApi = (
+  item: UploadRetryState,
+  errorMessage: string,
+): boolean => item.errorApiSentFor !== normalizeRetryError(errorMessage);
+
+const retryStateChanged = <T extends UploadRetryState>(before: T, after: T): boolean =>
+  before.lastError !== after.lastError ||
+  before.sameErrorCount !== after.sameErrorCount ||
+  before.pausedUntil !== after.pausedUntil ||
+  before.errorApiSentFor !== after.errorApiSentFor;
+
+const refreshExpiredRetryPauses = <T extends UploadRetryState>(
+  queue: T[],
+): { queue: T[]; changed: boolean } => {
+  let changed = false;
+  const nextQueue = queue.map((item) => {
+    const refreshed = clearExpiredRetryPause(item);
+    if (retryStateChanged(item, refreshed)) changed = true;
+    return refreshed;
+  });
+  return { queue: nextQueue, changed };
+};
+
+const getNextRetryDelayMs = (
+  items: UploadRetryState[],
+  defaultDelayMs: number,
+): number | null => {
+  if (items.length === 0) return null;
+
+  const now = Date.now();
+  if (items.some((item) => !isRetryPaused(item))) return defaultDelayMs;
+
+  const pausedUntilValues = items
+    .map((item) => item.pausedUntil)
+    .filter((value): value is number => typeof value === "number" && value > now);
+
+  if (pausedUntilValues.length === 0) return defaultDelayMs;
+  return Math.max(1000, Math.min(...pausedUntilValues) - now);
 };
 
 const parseDropboxUploadError = (
@@ -943,6 +1045,21 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
     return durableItem;
   }, [setLocalImagesUploadbeforeData]);
 
+  const scheduleApiRetry = useCallback((delayMs: number) => {
+    if (apiRetryTimerRef.current) {
+      clearTimeout(apiRetryTimerRef.current);
+    }
+    apiRetryTimerRef.current = setTimeout(() => {
+      apiRetryTimerRef.current = null;
+      apiErrorCountRef.current = 0;
+      isApiProcessingRef.current = false;
+      const remaining = latestApiQueueRef.current;
+      if (remaining.length > 0 && !apiStoppedRef.current) {
+        processApiQueueFnRef.current?.(remaining);
+      }
+    }, delayMs);
+  }, []);
+
   const processApiQueue = useCallback(
     async (queue: DropboxQueueItem[]): Promise<void> => {
       if (!setDropBoxUploadImageDataQues) return;
@@ -963,6 +1080,11 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
       isApiProcessingRef.current = true;
 
       try {
+        const refreshed = refreshExpiredRetryPauses(latestApiQueueRef.current);
+        if (refreshed.changed) {
+          syncApiQueue(refreshed.queue);
+        }
+
         const pendingQueue = latestApiQueueRef.current;
 
         if (pendingQueue.length === 0) {
@@ -970,7 +1092,13 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
           return;
         }
 
-        const item = pendingQueue[0];
+        const item = pendingQueue.find((queued) => !isRetryPaused(queued));
+        if (!item) {
+          const delayMs = getNextRetryDelayMs(pendingQueue, API_RETRY_DELAY_MS);
+          if (delayMs != null) scheduleApiRetry(delayMs);
+          return;
+        }
+
         const itemKey = getQueueItemKey(item);
 
         if (processingApiKeysRef.current.has(itemKey)) {
@@ -988,23 +1116,27 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
           syncApiQueue(latestApiQueueRef.current.filter((q) => !isSameQueueItem(q, item)));
         } else {
           apiErrorCountRef.current += 1;
-          const errorMessage = result.message || t("something_went_wrong");
+          const errorMessage = normalizeRetryError(result.message || t("something_went_wrong"));
+          const updatedItem = applySameErrorFailure(item, errorMessage);
           showUploadErrorOnce(`api:${getQueueItemKey(item)}`, errorMessage);
-          await saveApiErrorToStorage(item, errorMessage);
+          await saveApiErrorToStorage(updatedItem, errorMessage);
+          syncApiQueue(
+            latestApiQueueRef.current.map((queued) =>
+              isSameQueueItem(queued, item) ? updatedItem : queued,
+            ),
+          );
 
-          if (apiRetryTimerRef.current) {
-            clearTimeout(apiRetryTimerRef.current);
-          }
-
-          apiRetryTimerRef.current = setTimeout(() => {
-            apiRetryTimerRef.current = null;
+          if (isRetryPaused(updatedItem)) {
             apiErrorCountRef.current = 0;
-            isApiProcessingRef.current = false;
             const remaining = latestApiQueueRef.current;
-            if (remaining.length > 0 && !apiStoppedRef.current) {
-              processApiQueueFnRef.current?.(remaining);
+            const hasReadyItem = remaining.some((queued) => !isRetryPaused(queued));
+            if (!hasReadyItem) {
+              const delayMs = getNextRetryDelayMs(remaining, API_RETRY_DELAY_MS);
+              if (delayMs != null) scheduleApiRetry(delayMs);
             }
-          }, API_RETRY_DELAY_MS);
+          } else {
+            scheduleApiRetry(API_RETRY_DELAY_MS);
+          }
         }
 
       } catch (e) {
@@ -1012,9 +1144,11 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         isApiProcessingRef.current = false;
 
         const remaining = latestApiQueueRef.current;
+        const hasReadyItem = remaining.some((queued) => !isRetryPaused(queued));
 
         if (
           remaining.length > 0 &&
+          hasReadyItem &&
           !apiStoppedRef.current &&
           apiErrorCountRef.current === 0 &&
           !apiRetryTimerRef.current &&
@@ -1035,6 +1169,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
       t,
       networkAvailable,
       notifyOfflineOnce,
+      scheduleApiRetry,
     ]
   );
 
@@ -1057,13 +1192,19 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         return true;
       }
 
-      const batchItem = withBatchId({
-        ...item,
-        order_id: boundOrderId,
-        item_id: toPositiveId(item.item_id),
-      });
+      const batchItem = clearExpiredRetryPause(
+        withBatchId({
+          ...item,
+          order_id: boundOrderId,
+          item_id: toPositiveId(item.item_id),
+        }),
+      );
       const itemKey = getQueueItemKey(batchItem);
       const trackingStartedAt = batchItem.tracking_started_at ?? Date.now();
+
+      if (isRetryPaused(batchItem)) {
+        return true;
+      }
 
       if (processingLocalKeysRef.current.has(itemKey)) {
         return true;
@@ -1169,15 +1310,21 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
           error_summary: errorSummary,
         };
 
-        await reportImageUploadError({
-          order_id: batchItem.order_id,
-          item_id: batchItem.item_id,
-          order_log_id: batchItem.commentId,
-          error: errorSummary,
-          file: fileSummary,
-          qr_data: batchItem.qr_data ?? null,
-          dropbox_tracking_meta_data,
-        });
+        const retryError = normalizeRetryError(errorSummary);
+        const sendErrorApi =
+          failed.length === 0 || shouldSendErrorApi(batchItem, retryError);
+
+        if (sendErrorApi) {
+          await reportImageUploadError({
+            order_id: batchItem.order_id,
+            item_id: batchItem.item_id,
+            order_log_id: batchItem.commentId,
+            error: errorSummary,
+            file: fileSummary,
+            qr_data: batchItem.qr_data ?? null,
+            dropbox_tracking_meta_data,
+          });
+        }
 
         // Retry only the files that did not finish the Dropbox upload + link step.
         // Successfully uploaded files continue to the API queue below.
@@ -1186,9 +1333,20 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
             failed.some((failure) => failure.file === sanitizeFileUri(uri)),
           );
           if (failedUris.length > 0) {
+            const failedItem = applySameErrorFailure(
+              {
+                ...batchItem,
+                batchId: createBatchId(),
+                image_data: failedUris,
+                errorApiSentFor: sendErrorApi
+                  ? retryError
+                  : batchItem.errorApiSentFor ?? retryError,
+              },
+              retryError,
+            );
             syncLocalQueue([
               ...latestQueueRef.current.filter((q) => !isSameLocalItem(q, batchItem)),
-              { ...batchItem, batchId: createBatchId(), image_data: failedUris },
+              failedItem,
             ]);
           }
         }
@@ -1236,66 +1394,71 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         const userMessage = getUserFriendlyExceptionError(e, t);
         const finishedAt = Date.now();
 
+        const retryError = normalizeRetryError(errorMessage);
+        const sendErrorApi = shouldSendErrorApi(batchItem, retryError);
+
         try {
           const deviceMeta = await getDeviceMeta();
-          await reportImageUploadError({
-            order_id: batchItem.order_id,
-            item_id: batchItem.item_id,
-            order_log_id: batchItem.commentId,
-            error: errorMessage,
-            file: (batchItem.image_data || [])
-              .map((uri) => sanitizeFileUri(String(uri)))
-              .join(","),
-            qr_data: batchItem.qr_data ?? null,
-            dropbox_tracking_meta_data: {
-              status: "exception",
-              upload_success: false,
+          if (sendErrorApi) {
+            await reportImageUploadError({
               order_id: batchItem.order_id,
               item_id: batchItem.item_id,
               order_log_id: batchItem.commentId,
-              batch_id: batchItem.batchId ?? null,
-              source: batchItem.source ?? "queue",
-              folder: batchItem.folder ||
-                (batchItem.order_id != null
-                  ? buildDropboxOrderFolder(batchItem.order_id)
-                  : "photos"),
-              picture_count:
-                batchItem.picture_count ?? batchItem.image_data?.length ?? 0,
-              pictures_attempted: batchItem.image_data?.length ?? 0,
-              pictures_uploaded: 0,
-              pictures_failed: batchItem.image_data?.length ?? 0,
-              parcel_count: batchItem.parcel_count ?? null,
-              duration_ms: Math.max(0, finishedAt - trackingStartedAt),
-              started_at: trackingStartedAt,
-              finished_at: finishedAt,
-              started_at_iso: new Date(trackingStartedAt).toISOString(),
-              finished_at_iso: new Date(finishedAt).toISOString(),
-              device: {
-                ...deviceMeta,
-                brand: Device.brand ?? null,
-                model_name: Device.modelName ?? null,
-                model_id: Device.modelId ?? null,
-                os_version: Device.osVersion ?? null,
-                platform: Platform.OS,
-                platform_version: String(Platform.Version ?? ""),
-                app_build:
-                  Constants.expoConfig?.android?.versionCode ??
-                  Constants.nativeBuildVersion ??
-                  null,
-                is_device: Device.isDevice ?? null,
-              },
-              dropbox_uploaded: [],
-              dropbox_failed: [],
-              exception: {
-                message: errorMessage,
-                user_message: userMessage,
-                code: e?.code ?? null,
-                name: e?.name ?? null,
-              },
+              error: errorMessage,
+              file: (batchItem.image_data || [])
+                .map((uri) => sanitizeFileUri(String(uri)))
+                .join(","),
               qr_data: batchItem.qr_data ?? null,
-              error_summary: errorMessage,
-            },
-          });
+              dropbox_tracking_meta_data: {
+                status: "exception",
+                upload_success: false,
+                order_id: batchItem.order_id,
+                item_id: batchItem.item_id,
+                order_log_id: batchItem.commentId,
+                batch_id: batchItem.batchId ?? null,
+                source: batchItem.source ?? "queue",
+                folder: batchItem.folder ||
+                  (batchItem.order_id != null
+                    ? buildDropboxOrderFolder(batchItem.order_id)
+                    : "photos"),
+                picture_count:
+                  batchItem.picture_count ?? batchItem.image_data?.length ?? 0,
+                pictures_attempted: batchItem.image_data?.length ?? 0,
+                pictures_uploaded: 0,
+                pictures_failed: batchItem.image_data?.length ?? 0,
+                parcel_count: batchItem.parcel_count ?? null,
+                duration_ms: Math.max(0, finishedAt - trackingStartedAt),
+                started_at: trackingStartedAt,
+                finished_at: finishedAt,
+                started_at_iso: new Date(trackingStartedAt).toISOString(),
+                finished_at_iso: new Date(finishedAt).toISOString(),
+                device: {
+                  ...deviceMeta,
+                  brand: Device.brand ?? null,
+                  model_name: Device.modelName ?? null,
+                  model_id: Device.modelId ?? null,
+                  os_version: Device.osVersion ?? null,
+                  platform: Platform.OS,
+                  platform_version: String(Platform.Version ?? ""),
+                  app_build:
+                    Constants.expoConfig?.android?.versionCode ??
+                    Constants.nativeBuildVersion ??
+                    null,
+                  is_device: Device.isDevice ?? null,
+                },
+                dropbox_uploaded: [],
+                dropbox_failed: [],
+                exception: {
+                  message: errorMessage,
+                  user_message: userMessage,
+                  code: e?.code ?? null,
+                  name: e?.name ?? null,
+                },
+                qr_data: batchItem.qr_data ?? null,
+                error_summary: errorMessage,
+              },
+            });
+          }
         } catch {
         }
 
@@ -1312,9 +1475,18 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         });
 
         processingLocalKeysRef.current.delete(itemKey);
+        const failedItem = applySameErrorFailure(
+          {
+            ...batchItem,
+            errorApiSentFor: sendErrorApi
+              ? retryError
+              : batchItem.errorApiSentFor ?? retryError,
+          },
+          retryError,
+        );
         syncLocalQueue([
           ...latestQueueRef.current.filter((q) => !isSameLocalItem(q, batchItem)),
-          batchItem,
+          failedItem,
         ]);
         showUploadErrorOnce(
           `queue:${batchItem.batchId || itemKey}`,
@@ -1326,16 +1498,42 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
     [uploadSingleFile, reportImageUploadError, setDropBoxUploadImageDataQues, setLocalImagesUploadbeforeData, syncLocalQueue, syncApiQueue, showUploadErrorOnce, t]
   );
 
+  const scheduleLocalRetry = useCallback((delayMs: number, replace = false) => {
+    if (localRetryTimerRef.current) {
+      if (!replace) return;
+      clearTimeout(localRetryTimerRef.current);
+      localRetryTimerRef.current = null;
+    }
+    localRetryTimerRef.current = setTimeout(() => {
+      localRetryTimerRef.current = null;
+      const pending = latestQueueRef.current;
+      if (pending.length > 0) processQueueFnRef.current?.(pending);
+    }, delayMs);
+  }, []);
+
   const processQueue = useCallback(
     async (queue: LocalUploadItem[]): Promise<void> => {
       if (!setLocalImagesUploadbeforeData) return;
       if (isProcessingRef.current || queue.length === 0) return;
+
+      const refreshed = refreshExpiredRetryPauses(latestQueueRef.current);
+      if (refreshed.changed) {
+        syncLocalQueue(refreshed.queue);
+      }
+
+      const hasReadyItem = latestQueueRef.current.some((item) => !isRetryPaused(item));
+      if (!hasReadyItem) {
+        const delayMs = getNextRetryDelayMs(latestQueueRef.current, LOCAL_RETRY_DELAY_MS);
+        if (delayMs != null) scheduleLocalRetry(delayMs, true);
+        return;
+      }
 
       isProcessingRef.current = true;
       setLoading(true);
 
       try {
         const snapshot = latestQueueRef.current
+          .filter((item) => !isRetryPaused(item))
           .filter((item) => !processingLocalKeysRef.current.has(getQueueItemKey(item)))
           .filter(
             (item, index, arr) =>
@@ -1370,16 +1568,17 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
       } finally {
         isProcessingRef.current = false;
         setLoading(false);
-        if (latestQueueRef.current.length > 0 && !localRetryTimerRef.current) {
-          localRetryTimerRef.current = setTimeout(() => {
-            localRetryTimerRef.current = null;
-            const pending = latestQueueRef.current;
-            if (pending.length > 0) processQueueFnRef.current?.(pending);
-          }, LOCAL_RETRY_DELAY_MS);
+        if (latestQueueRef.current.length > 0) {
+          const remaining = latestQueueRef.current;
+          const allPaused = remaining.every((item) => isRetryPaused(item));
+          if (allPaused || !localRetryTimerRef.current) {
+            const delayMs = getNextRetryDelayMs(remaining, LOCAL_RETRY_DELAY_MS);
+            if (delayMs != null) scheduleLocalRetry(delayMs, allPaused);
+          }
         }
       }
     },
-    [AccessToken, RefreshToken, processQueueItem, persistMediaBeforeUpload, setLocalImagesUploadbeforeData, networkAvailable, notifyOfflineOnce]
+    [AccessToken, RefreshToken, processQueueItem, persistMediaBeforeUpload, setLocalImagesUploadbeforeData, syncLocalQueue, networkAvailable, notifyOfflineOnce, scheduleLocalRetry]
   );
 
   useEffect(() => {
@@ -1405,8 +1604,11 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         }
 
         if (storedApiQueue) {
-          const apiQueue: DropboxQueueItem[] = JSON.parse(storedApiQueue);
+          const apiQueue: DropboxQueueItem[] = refreshExpiredRetryPauses<DropboxQueueItem>(
+            JSON.parse(storedApiQueue),
+          ).queue;
           if (apiQueue.length > 0) {
+            await AsyncStorage.setItem(STORAGE_API_QUEUE_KEY, JSON.stringify(apiQueue));
             setDropBoxUploadImageDataQues((prev: DropboxQueueItem[]) => {
               const merged = [...(prev || [])];
               apiQueue.forEach((item) => {
@@ -1414,17 +1616,17 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
                   merged.push(item);
                 }
               });
-              return merged;
+              return refreshExpiredRetryPauses(merged).queue;
             });
           }
         }
 
         const persistedQueue: LocalUploadItem[] = storedQueue ? JSON.parse(storedQueue) : [];
         const legacyErrors: LocalUploadItem[] = storedErrors ? JSON.parse(storedErrors) : [];
-        const mergedQueue = [...persistedQueue];
+        const mergedQueue = refreshExpiredRetryPauses([...persistedQueue]).queue;
         legacyErrors.forEach((item) => {
           if (!mergedQueue.some((queued) => isSameLocalItem(queued, item))) {
-            mergedQueue.push(item);
+            mergedQueue.push(clearExpiredRetryPause(item));
           }
         });
         if (mergedQueue.length > 0) {
@@ -1436,7 +1638,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
             mergedQueue.forEach((item) => {
               if (!current.some((q) => isSameLocalItem(q, item))) current.push(item);
             });
-            return current;
+            return refreshExpiredRetryPauses(current).queue;
           });
         }
         if (storedErrors) await AsyncStorage.removeItem(STORAGE_ERROR_KEY);

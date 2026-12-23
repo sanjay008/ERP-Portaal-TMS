@@ -15,6 +15,10 @@ export type LocalUploadQueueItem = {
   source?: string;
   type?: string;
   parcel_count?: number | null;
+  lastError?: string;
+  sameErrorCount?: number;
+  pausedUntil?: number;
+  errorApiSentFor?: string;
 };
 
 /** Locked when Camera opens — Done must use only these IDs (never live screen state). */
@@ -194,7 +198,22 @@ export const appendToLocalUploadQueue = (
   };
 
   setLocalImagesUploadbeforeData((prev: LocalUploadQueueItem[]) => {
-    const next = [...(prev || []), payload];
+    const current = prev || [];
+    const duplicate = current.some((queued) => {
+      const queuedImages = normalizeImageUris(queued.image_data);
+      return (
+        toPositiveId(queued.order_id) === order_id &&
+        toPositiveId(queued.item_id) === item_id &&
+        (queued.commentId != null ? toPositiveId(queued.commentId) : null) ===
+          commentId &&
+        queuedImages.length === image_data.length &&
+        queuedImages.every((uri, index) => uri === image_data[index])
+      );
+    });
+    if (duplicate) {
+      return current;
+    }
+    const next = [...current, payload];
     AsyncStorage.setItem(LOCAL_UPLOAD_QUEUE_KEY, JSON.stringify(next)).catch(
       () => {},
     );

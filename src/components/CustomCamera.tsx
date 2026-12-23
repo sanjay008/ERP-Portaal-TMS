@@ -271,6 +271,7 @@ import {
   Alert,
   FlatList,
   Image,
+  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -296,8 +297,10 @@ const GALLERY_SELECTION_LIMIT = 10;
 
 const PHOTO_WIDTH = 460;
 const PHOTO_HEIGHT = 960;
-const PHOTO_QUALITY = 100;
+const PHOTO_QUALITY = 0.82;
+const PHOTO_QUALITY_PERCENT = 82;
 const SHARPEN_AMOUNT = 0.25;
+const GALLERY_PROCESS_CONCURRENCY = Platform.OS === "ios" ? 2 : 1;
 
 /** Resizes with expo-image-manipulator only; used when Skia is unavailable. */
 async function resizeWithManipulator(
@@ -310,7 +313,7 @@ async function resizeWithManipulator(
     context.resize({ width, height });
     const rendered = await context.renderAsync();
     const result = await rendered.saveAsync({
-      compress: PHOTO_QUALITY / 100,
+      compress: PHOTO_QUALITY,
       format: SaveFormat.JPEG,
     });
     rendered.release();
@@ -322,6 +325,28 @@ async function resizeWithManipulator(
   }
 }
 
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let nextIndex = 0;
+
+  const worker = async () => {
+    while (nextIndex < items.length) {
+      const current = nextIndex;
+      nextIndex += 1;
+      results[current] = await mapper(items[current], current);
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, () => worker()),
+  );
+  return results;
+}
+
 /**
  * Saves the photo as exactly 460×960: scaled down to fit (never cropped or stretched)
  * and centered on a black background. Falls back to the scaled photo without bars,
@@ -329,9 +354,9 @@ async function resizeWithManipulator(
  */
 async function resizePhotoToFixedSize(uri: string): Promise<string> {
   const context = ImageManipulator.manipulate(uri);
-  let intermediate: { uri: string; base64?: string };
-  let targetWidth: number;
-  let targetHeight: number;
+  let intermediateUri = uri;
+  let targetWidth = PHOTO_WIDTH;
+  let targetHeight = PHOTO_HEIGHT;
   try {
     const original = await context.renderAsync();
     const scale = Math.min(
@@ -342,25 +367,17 @@ async function resizePhotoToFixedSize(uri: string): Promise<string> {
     targetWidth = Math.max(1, Math.round(original.width * scale));
     targetHeight = Math.max(1, Math.round(original.height * scale));
 
-    // Halving in steps keeps edges smooth; one large bilinear jump aliases on Android.
-    let stepWidth = original.width;
-    let stepHeight = original.height;
-    while (stepWidth / 2 >= targetWidth * 2) {
-      stepWidth /= 2;
-      stepHeight /= 2;
-      context.resize({
-        width: Math.max(1, Math.round(stepWidth)),
-        height: Math.max(1, Math.round(stepHeight)),
-      });
+    if (scale < 1) {
+      context.resize({ width: targetWidth, height: targetHeight });
     }
     const resized = await context.renderAsync();
-    intermediate = await resized.saveAsync({
-      base64: true,
-      compress: 1,
+    const saved = await resized.saveAsync({
+      compress: PHOTO_QUALITY,
       format: SaveFormat.JPEG,
     });
     original.release();
     resized.release();
+    intermediateUri = saved.uri || uri;
   } catch {
     return uri;
   } finally {
@@ -368,18 +385,16 @@ async function resizePhotoToFixedSize(uri: string): Promise<string> {
   }
 
   const fallback = async () =>
-    (await resizeWithManipulator(intermediate.uri, targetWidth, targetHeight)) ||
-    intermediate.uri ||
+    (await resizeWithManipulator(intermediateUri, targetWidth, targetHeight)) ||
+    intermediateUri ||
     uri;
 
   try {
-    if (!intermediate.base64) return await fallback();
     // Required lazily so builds without the Skia native module still get a resized photo.
     const { Skia, ImageFormat, FilterMode, MipmapMode, TileMode } =
       require("@shopify/react-native-skia") as typeof import("@shopify/react-native-skia");
-    const image = Skia.Image.MakeImageFromEncoded(
-      Skia.Data.fromBase64(intermediate.base64),
-    );
+    const encoded = await Skia.Data.fromURI(intermediateUri);
+    const image = Skia.Image.MakeImageFromEncoded(encoded);
     const scaledSurface = Skia.Surface.Make(targetWidth, targetHeight);
     const surface = Skia.Surface.Make(PHOTO_WIDTH, PHOTO_HEIGHT);
     if (!image || !scaledSurface || !surface) return await fallback();
@@ -420,7 +435,7 @@ async function resizePhotoToFixedSize(uri: string): Promise<string> {
     );
     surface.flush();
     const snapshot = surface.makeImageSnapshot();
-    const jpegBase64 = snapshot.encodeToBase64(ImageFormat.JPEG, PHOTO_QUALITY);
+    const jpegBase64 = snapshot.encodeToBase64(ImageFormat.JPEG, PHOTO_QUALITY_PERCENT);
     image.dispose();
     scaled.dispose();
     snapshot.dispose();
@@ -432,7 +447,9 @@ async function resizePhotoToFixedSize(uri: string): Promise<string> {
     await FileSystem.writeAsStringAsync(outUri, jpegBase64, {
       encoding: FileSystem.EncodingType.Base64,
     });
-    FileSystem.deleteAsync(intermediate.uri, { idempotent: true }).catch(() => {});
+    if (intermediateUri !== uri) {
+      FileSystem.deleteAsync(intermediateUri, { idempotent: true }).catch(() => {});
+    }
     return outUri;
   } catch {
     return await fallback();
@@ -459,10 +476,15 @@ export default function CustomCamera({ navigation, route }: any) {
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [isCameraSwitching, setIsCameraSwitching] = useState(false);
   const [isPickingGallery, setIsPickingGallery] = useState(false);
+  const [isTakingPhoto, setIsTakingPhoto] = useState(false);
+  const [isDoneSubmitting, setIsDoneSubmitting] = useState(false);
 
   const isRecordingRef = useRef(false);
   const isTakingPhotoRef = useRef(false);
   const isPickingGalleryRef = useRef(false);
+  const isDoneSubmittingRef = useRef(false);
+  const photosRef = useRef<any[]>([]);
+  const videosRef = useRef<any[]>([]);
   const timerRef = useRef<any>(null);
   const switchLockRef = useRef<any>(null);
 
@@ -524,12 +546,14 @@ export default function CustomCamera({ navigation, route }: any) {
       isCameraSwitching ||
       isRecordingRef.current ||
       isTakingPhotoRef.current ||
-      isPickingGalleryRef.current
+      isPickingGalleryRef.current ||
+      isDoneSubmittingRef.current
     ) {
       return;
     }
 
     isTakingPhotoRef.current = true;
+    setIsTakingPhoto(true);
     try {
       const photo = await cameraRef.current.takePictureAsync({
         quality: 0.8,
@@ -539,12 +563,17 @@ export default function CustomCamera({ navigation, route }: any) {
 
       if (photo?.uri) {
         const resizedUri = await resizePhotoToFixedSize(photo.uri);
-        setPhotos((prev) => [...prev, resizedUri]);
+        setPhotos((prev) => {
+          const next = [...prev, resizedUri];
+          photosRef.current = next;
+          return next;
+        });
       }
     } catch (e) {
       // capture failed
     } finally {
       isTakingPhotoRef.current = false;
+      setIsTakingPhoto(false);
     }
   }, [isCameraSwitching]);
 
@@ -557,7 +586,8 @@ export default function CustomCamera({ navigation, route }: any) {
       isRecordingRef.current ||
       isCameraSwitching ||
       isTakingPhotoRef.current ||
-      isPickingGalleryRef.current
+      isPickingGalleryRef.current ||
+      isDoneSubmittingRef.current
     ) {
       return;
     }
@@ -577,27 +607,37 @@ export default function CustomCamera({ navigation, route }: any) {
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsMultipleSelection: true,
         selectionLimit: GALLERY_SELECTION_LIMIT,
-        quality: 0.85,
+        // quality 1 + Current skips iOS picker re-encode; we resize after pick.
+        quality: 1,
         exif: false,
+        preferredAssetRepresentationMode:
+          ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
       });
 
       if (result.canceled || !result.assets?.length) return;
 
       // Show overlay only while resizing — not while the native picker is open.
       setIsPickingGallery(true);
-      const resizedUris: string[] = [];
-      for (const asset of result.assets) {
-        if (!asset?.uri) continue;
-        try {
-          const resizedUri = await resizePhotoToFixedSize(asset.uri);
-          resizedUris.push(resizedUri);
-        } catch {
-          // skip failed asset; keep others
-        }
-      }
+      const assets = result.assets.filter((asset) => Boolean(asset?.uri));
+      const resizedResults = await mapWithConcurrency(
+        assets,
+        GALLERY_PROCESS_CONCURRENCY,
+        async (asset) => {
+          try {
+            return await resizePhotoToFixedSize(asset.uri);
+          } catch {
+            return null;
+          }
+        },
+      );
+      const resizedUris = resizedResults.filter((uri): uri is string => Boolean(uri));
 
       if (resizedUris.length > 0) {
-        setPhotos((prev) => [...prev, ...resizedUris]);
+        setPhotos((prev) => {
+          const next = [...prev, ...resizedUris];
+          photosRef.current = next;
+          return next;
+        });
       }
     } catch (e) {
       // gallery pick failed
@@ -608,10 +648,19 @@ export default function CustomCamera({ navigation, route }: any) {
   }, [isCameraSwitching, t]);
 
   const removeMedia = useCallback((uri: string, isVideo: boolean) => {
+    if (isDoneSubmittingRef.current) return;
     if (isVideo) {
-      setVideos((prev) => prev.filter((item) => item !== uri));
+      setVideos((prev) => {
+        const next = prev.filter((item) => item !== uri);
+        videosRef.current = next;
+        return next;
+      });
     } else {
-      setPhotos((prev) => prev.filter((item) => item !== uri));
+      setPhotos((prev) => {
+        const next = prev.filter((item) => item !== uri);
+        photosRef.current = next;
+        return next;
+      });
     }
   }, []);
 
@@ -642,7 +691,11 @@ export default function CustomCamera({ navigation, route }: any) {
         mute: isMuted,
       });
       if (video?.uri) {
-        setVideos((prev) => [...prev, video.uri]);
+        setVideos((prev) => {
+          const next = [...prev, video.uri];
+          videosRef.current = next;
+          return next;
+        });
       }
     } catch (e) {
       // recording failed
@@ -666,7 +719,7 @@ export default function CustomCamera({ navigation, route }: any) {
   }, []);
 
   const handleCapture = useCallback(() => {
-    if (isCameraSwitching || isPickingGalleryRef.current) return;
+    if (isCameraSwitching || isPickingGalleryRef.current || isDoneSubmittingRef.current) return;
     if (isVideoMode) {
       if (isRecordingRef.current) {
         stopRecording();
@@ -679,39 +732,66 @@ export default function CustomCamera({ navigation, route }: any) {
   }, [isVideoMode, isCameraSwitching, stopRecording, startRecording, takePhoto]);
 
   const done = useCallback(async () => {
-    if (!isDoneEnabled) return;
-    if (isRecordingRef.current) stopRecording();
-    const allMedia = [...photos, ...videos];
-    console.log('[CustomCamera] done', {
-      from: route?.params?.from,
-      count: allMedia.length,
-    });
-    if (route?.params?.from === "Pickup") {
-      const ran = runLatestPickupCameraSetData(allMedia);
-      if (ran === undefined) {
-        PickUpDataSave?.setData?.(allMedia);
-      } else if (ran && typeof (ran as any)?.then === 'function') {
-        await ran;
-      }
-    } else {
-      const ran = runLatestDeliveryCameraSetData(allMedia);
-      if (ran === undefined) {
-        DeliveyDataSave?.setData?.(allMedia);
-      } else if (ran && typeof (ran as any)?.then === 'function') {
-        await ran;
-      }
+    if (
+      !isDoneEnabled ||
+      isDoneSubmittingRef.current ||
+      isPickingGalleryRef.current ||
+      isTakingPhotoRef.current
+    ) {
+      return;
     }
-    cameraRef.current?.resumePreview?.();
-    router.back();
+
+    isDoneSubmittingRef.current = true;
+    setIsDoneSubmitting(true);
+
+    try {
+      if (isRecordingRef.current) stopRecording();
+      const allMedia = [...photosRef.current, ...videosRef.current];
+      if (allMedia.length === 0) {
+        isDoneSubmittingRef.current = false;
+        setIsDoneSubmitting(false);
+        return;
+      }
+      console.log('[CustomCamera] done', {
+        from: route?.params?.from,
+        count: allMedia.length,
+      });
+      if (route?.params?.from === "Pickup") {
+        const ran = runLatestPickupCameraSetData(allMedia);
+        if (ran === undefined) {
+          await PickUpDataSave?.setData?.(allMedia);
+        } else if (ran && typeof (ran as any)?.then === 'function') {
+          await ran;
+        }
+      } else {
+        const ran = runLatestDeliveryCameraSetData(allMedia);
+        if (ran === undefined) {
+          await DeliveyDataSave?.setData?.(allMedia);
+        } else if (ran && typeof (ran as any)?.then === 'function') {
+          await ran;
+        }
+      }
+      cameraRef.current?.resumePreview?.();
+      router.back();
+    } catch (e) {
+      isDoneSubmittingRef.current = false;
+      setIsDoneSubmitting(false);
+    }
   }, [
-    photos,
-    videos,
     stopRecording,
     isDoneEnabled,
     DeliveyDataSave,
     PickUpDataSave,
     route?.params?.from,
   ]);
+
+  useEffect(() => {
+    photosRef.current = photos;
+  }, [photos]);
+
+  useEffect(() => {
+    videosRef.current = videos;
+  }, [videos]);
 
   useEffect(() => {
     requestPermission();
@@ -772,10 +852,10 @@ export default function CustomCamera({ navigation, route }: any) {
         mode={isVideoMode ? "video" : "picture"}
       />
 
-      {(isCameraSwitching || isPickingGallery) && (
+      {(isCameraSwitching || isPickingGallery || isTakingPhoto || isDoneSubmitting) && (
         <View style={styles.switchingOverlay}>
           <ActivityIndicator size="small" color={Colors.white} />
-          {isPickingGallery ? (
+          {isPickingGallery || isTakingPhoto || isDoneSubmitting ? (
             <Text style={styles.pickingText}>{t("Loading...")}</Text>
           ) : null}
         </View>
@@ -785,7 +865,7 @@ export default function CustomCamera({ navigation, route }: any) {
         style={[styles.flashButton, { top: insets.top + 10 }]}
         onPress={() => setTorch((prev) => !prev)}
         activeOpacity={0.8}
-        disabled={isRecording || isPickingGallery}
+        disabled={isRecording || isPickingGallery || isDoneSubmitting}
       >
         <Ionicons
           name={torch ? "flash" : "flash-off"}
@@ -795,16 +875,21 @@ export default function CustomCamera({ navigation, route }: any) {
       </TouchableOpacity>
 
       <TouchableOpacity
-        disabled={!isDoneEnabled || isPickingGallery}
+        disabled={
+          !isDoneEnabled ||
+          isPickingGallery ||
+          isTakingPhoto ||
+          isDoneSubmitting
+        }
         onPress={done}
         style={[
           styles.DoneBtn,
           { top: insets.top + 10 },
-          isDoneEnabled && { backgroundColor: Colors.primary },
+          isDoneEnabled && !isDoneSubmitting && { backgroundColor: Colors.primary },
         ]}
       >
         <Text style={styles.Text}>
-          {t("Done")} ({totalMedia})
+          {isDoneSubmitting ? t("Loading...") : `${t("Done")} (${totalMedia})`}
         </Text>
       </TouchableOpacity>
 
@@ -846,7 +931,7 @@ export default function CustomCamera({ navigation, route }: any) {
                 onPress={() => removeMedia(item.uri, item.isVideo)}
                 hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                 activeOpacity={0.8}
-                disabled={isRecording || isPickingGallery}
+                disabled={isRecording || isPickingGallery || isDoneSubmitting}
               >
                 <View style={styles.thumbRemoveInner}>
                   <Ionicons name="close" size={14} color={Colors.white} />
@@ -863,7 +948,7 @@ export default function CustomCamera({ navigation, route }: any) {
             onPress={toggleMode}
             activeOpacity={0.9}
             style={styles.switchTrack}
-            disabled={isRecording || isCameraSwitching || isPickingGallery}
+            disabled={isRecording || isCameraSwitching || isPickingGallery || isDoneSubmitting}
           >
             <Animated.View style={[styles.switchThumb, animatedThumb]} />
             <View style={styles.switchLabelLeft}>
@@ -904,10 +989,10 @@ export default function CustomCamera({ navigation, route }: any) {
         <TouchableOpacity
           onPress={pickFromGallery}
           activeOpacity={0.8}
-          disabled={isRecording || isCameraSwitching || isPickingGallery}
+          disabled={isRecording || isCameraSwitching || isPickingGallery || isDoneSubmitting}
           style={[
             styles.galleryButton,
-            (isRecording || isCameraSwitching || isPickingGallery) && {
+            (isRecording || isCameraSwitching || isPickingGallery || isDoneSubmitting) && {
               opacity: 0.4,
             },
           ]}
@@ -920,11 +1005,11 @@ export default function CustomCamera({ navigation, route }: any) {
         <TouchableOpacity
           onPress={handleCapture}
           activeOpacity={0.8}
-          disabled={isCameraSwitching || isPickingGallery}
+          disabled={isCameraSwitching || isPickingGallery || isDoneSubmitting}
           style={[
             styles.captureOuter,
             isRecording && styles.captureRecording,
-            (isCameraSwitching || isPickingGallery) && { opacity: 0.4 },
+            (isCameraSwitching || isPickingGallery || isDoneSubmitting) && { opacity: 0.4 },
           ]}
         >
           {isRecording ? (
