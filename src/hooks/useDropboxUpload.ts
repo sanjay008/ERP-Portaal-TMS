@@ -25,6 +25,8 @@ const STORAGE_API_ERROR_KEY = "FAILED_API_QUEUE";
 const API_RETRY_DELAY_MS = 2 * 60 * 1000;
 const LOCAL_RETRY_DELAY_MS = 2 * 60 * 1000;
 const MAX_SAME_ERROR_ATTEMPTS = 2;
+const DROPBOX_RATE_LIMIT_RETRY_MS = 30 * 60 * 1000;
+const DROPBOX_RATE_LIMIT_ERROR = "Dropbox rate limited (HTTP 429)";
 
 const EXTENSION_TO_MIME: Record<string, string> = {
   jpg: "image/jpeg",
@@ -130,6 +132,16 @@ const isHeicUnsupportedRetryError = (message?: string): boolean => {
   );
 };
 
+const isDropboxRateLimitError = (message?: string): boolean => {
+  const normalized = String(message || "").toLowerCase();
+  return (
+    normalized.includes("http 429") ||
+    normalized.includes("rate limited") ||
+    normalized.includes("too_many_requests") ||
+    normalized.includes("too_many_write_operations")
+  );
+};
+
 const clearExpiredRetryPause = <T extends UploadRetryState>(item: T): T => {
   const pauseExpired = item.pausedUntil != null && Date.now() >= item.pausedUntil;
   const heicNowAllowed = isHeicUnsupportedRetryError(item.lastError);
@@ -139,7 +151,10 @@ const clearExpiredRetryPause = <T extends UploadRetryState>(item: T): T => {
     lastError: undefined,
     sameErrorCount: 0,
     pausedUntil: undefined,
-    errorApiSentFor: undefined,
+    // Keep the 429 error-API stamp so a 30-minute retry does not re-hit ERP.
+    errorApiSentFor: isDropboxRateLimitError(item.lastError)
+      ? item.errorApiSentFor
+      : undefined,
   };
 };
 
@@ -160,6 +175,43 @@ const applySameErrorFailure = <T extends UploadRetryState>(
   };
 };
 
+const applyRetryFailure = <T extends UploadRetryState>(
+  item: T,
+  errorMessage: string,
+): T => {
+  const normalized = normalizeRetryError(errorMessage);
+  if (isDropboxRateLimitError(normalized)) {
+    const sameError = item.lastError === normalized;
+    return {
+      ...item,
+      lastError: normalized,
+      sameErrorCount: sameError ? (item.sameErrorCount || 0) + 1 : 1,
+      pausedUntil: Date.now() + DROPBOX_RATE_LIMIT_RETRY_MS,
+    };
+  }
+  return applySameErrorFailure(item, normalized);
+};
+
+const ensureRetryPause = <T extends UploadRetryState>(item: T): T => {
+  const current = clearExpiredRetryPause(item);
+  if (
+    !isDropboxRateLimitError(current.lastError) &&
+    (current.sameErrorCount || 0) >= MAX_SAME_ERROR_ATTEMPTS &&
+    current.pausedUntil == null
+  ) {
+    return {
+      ...current,
+      pausedUntil: nextLocalMidnightMs(),
+    };
+  }
+  return current;
+};
+
+const canRetryNow = (item: UploadRetryState | null | undefined): boolean => {
+  if (!item) return false;
+  return !isRetryPaused(ensureRetryPause(item));
+};
+
 const shouldSendErrorApi = (
   item: UploadRetryState,
   errorMessage: string,
@@ -176,7 +228,7 @@ const refreshExpiredRetryPauses = <T extends UploadRetryState>(
 ): { queue: T[]; changed: boolean } => {
   let changed = false;
   const nextQueue = queue.map((item) => {
-    const refreshed = clearExpiredRetryPause(item);
+    const refreshed = ensureRetryPause(item);
     if (retryStateChanged(item, refreshed)) changed = true;
     return refreshed;
   });
@@ -190,7 +242,7 @@ const getNextRetryDelayMs = (
   if (items.length === 0) return null;
 
   const now = Date.now();
-  if (items.some((item) => !isRetryPaused(item))) return defaultDelayMs;
+  if (items.some((item) => canRetryNow(item))) return defaultDelayMs;
 
   const pausedUntilValues = items
     .map((item) => item.pausedUntil)
@@ -234,41 +286,145 @@ const parseDropboxErrorBody = (body: string | null | undefined): unknown => {
   }
 };
 
-const getDropboxRetryDelayMs = (
-  body: string | null | undefined,
-  headers?: Record<string, string> | Headers,
-  attempt = 0,
-): number => {
-  const parsed = parseDropboxErrorBody(body) as any;
-  let retryAfterSeconds = Number(parsed?.error?.retry_after ?? parsed?.retry_after);
-
-  if (!Number.isFinite(retryAfterSeconds) || retryAfterSeconds < 0) {
-    retryAfterSeconds = 0;
-  }
-
-  let headerRetryAfter = "";
-  if (headers && "get" in headers && typeof headers.get === "function") {
-    headerRetryAfter = headers.get("retry-after") || "";
-  } else if (headers) {
-    const retryHeader = Object.entries(headers).find(
-      ([key]) => key.toLowerCase() === "retry-after",
-    );
-    headerRetryAfter = retryHeader?.[1] || "";
-  }
-
-  const parsedHeaderSeconds = Number(headerRetryAfter);
-  if (Number.isFinite(parsedHeaderSeconds) && parsedHeaderSeconds >= 0) {
-    retryAfterSeconds = Math.max(retryAfterSeconds, parsedHeaderSeconds);
-  }
-
-  const exponentialBackoffMs = Math.min(60_000, 1_000 * 2 ** Math.min(attempt, 6));
-  const serverDelayMs = retryAfterSeconds * 1_000;
-  const jitterMs = Math.floor(Math.random() * 500);
-  return Math.max(serverDelayMs, exponentialBackoffMs) + jitterMs;
+type DropboxJsonResponse = {
+  status: number;
+  ok: boolean;
+  data: any;
 };
 
-const waitForDropboxRetry = (delayMs: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, delayMs));
+type SharedLinkResolveResult =
+  | { ok: true; url: string }
+  | { ok: false; error: string; status: number };
+
+const postDropboxJson = async (
+  token: string,
+  endpoint: string,
+  body: Record<string, unknown>,
+): Promise<DropboxJsonResponse> => {
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  return { status: response.status, ok: response.ok, data };
+};
+
+const getDropboxJsonErrorSummary = (data: any, fallback: string): string =>
+  String(data?.error_summary || data?.error?.error_summary || fallback);
+
+const findExistingSharedLink = async (
+  token: string,
+  path: string,
+): Promise<{ url: string | null; status: number; data: any }> => {
+  let cursor: string | null = null;
+
+  for (let page = 0; page < 3; page += 1) {
+    const listed = await postDropboxJson(
+      token,
+      "https://api.dropboxapi.com/2/sharing/list_shared_links",
+      cursor ? { cursor } : { path, direct_only: true },
+    );
+
+    if (listed.status === 429 || listed.status === 401 || !listed.ok) {
+      return { url: null, status: listed.status, data: listed.data };
+    }
+
+    const url = listed.data?.links?.[0]?.url || null;
+    if (url) return { url, status: listed.status, data: listed.data };
+
+    if (listed.data?.has_more && listed.data?.cursor) {
+      cursor = String(listed.data.cursor);
+      continue;
+    }
+
+    return { url: null, status: listed.status, data: listed.data };
+  }
+
+  return { url: null, status: 200, data: {} };
+};
+
+const resolveDropboxSharedLink = async (
+  token: string,
+  path: string,
+): Promise<SharedLinkResolveResult> => {
+  const existing = await findExistingSharedLink(token, path);
+  if (existing.status === 429) {
+    return { ok: false, error: DROPBOX_RATE_LIMIT_ERROR, status: 429 };
+  }
+  if (existing.status === 401) {
+    return {
+      ok: false,
+      error: getDropboxJsonErrorSummary(
+        existing.data,
+        "Dropbox shared link unauthorized (HTTP 401)",
+      ),
+      status: 401,
+    };
+  }
+  if (existing.url) return { ok: true, url: existing.url };
+
+  const created = await postDropboxJson(
+    token,
+    "https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings",
+    {
+      path,
+      settings: {
+        requested_visibility: "public",
+        audience: "public",
+        access: "viewer",
+      },
+    },
+  );
+
+  if (created.status === 429) {
+    return { ok: false, error: DROPBOX_RATE_LIMIT_ERROR, status: 429 };
+  }
+  if (created.status === 401) {
+    return {
+      ok: false,
+      error: getDropboxJsonErrorSummary(
+        created.data,
+        "Dropbox shared link unauthorized (HTTP 401)",
+      ),
+      status: 401,
+    };
+  }
+  if (created.ok && created.data?.url) {
+    return { ok: true, url: String(created.data.url) };
+  }
+
+  const summary = getDropboxJsonErrorSummary(
+    created.data,
+    "Dropbox shared link could not be created",
+  );
+  if (summary.includes("shared_link_already_exists")) {
+    const reused = await findExistingSharedLink(token, path);
+    if (reused.status === 429) {
+      return { ok: false, error: DROPBOX_RATE_LIMIT_ERROR, status: 429 };
+    }
+    if (reused.status === 401) {
+      return {
+        ok: false,
+        error: getDropboxJsonErrorSummary(
+          reused.data,
+          "Dropbox shared link unauthorized (HTTP 401)",
+        ),
+        status: 401,
+      };
+    }
+    if (reused.url) return { ok: true, url: reused.url };
+  }
+
+  return {
+    ok: false,
+    error: `${summary} (HTTP ${created.status})`,
+    status: created.status,
+  };
+};
 
 const makeStableDropboxFilename = (uri: string, originalName: string): string => {
   // Durable queue URIs remain stable across retries and app restarts. A stable
@@ -314,7 +470,13 @@ const UPLOAD_TOAST = {
   tokenRefreshFailed:
     "Photo upload failed. Storage connection could not be refreshed. Please try again.",
   generic: "Photo upload failed. Please try again.",
+  persistFailed:
+    "Photo could not be saved on this phone. It is kept in queue and will retry.",
 } as const;
+
+const PERSIST_MISSING_FILE_ERROR = "Queued photo file is missing";
+const PERSIST_STORAGE_ERROR = "App storage is unavailable; media remains queued";
+const PERSIST_COPY_ERROR = "Could not save queued photo on this phone";
 
 const extractDropboxErrorSummary = (
   body: string | null | undefined,
@@ -561,7 +723,6 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         const dropboxFileName = makeStableDropboxFilename(uri, originalFileName);
         const dropboxPath = `/${folder}/${dropboxFileName}`;
         let uploadRes: Awaited<ReturnType<typeof FileSystem.uploadAsync>>;
-        let rateLimitAttempt = 0;
         let tokenWasRefreshed = false;
 
         while (true) {
@@ -602,32 +763,26 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
           }
 
           if (uploadRes.status === 429) {
-            const delayMs = getDropboxRetryDelayMs(
-              uploadRes.body,
-              uploadRes.headers,
-              rateLimitAttempt,
-            );
-            logDropboxUploadError("Dropbox write rate limited; retrying", {
+            logDropboxUploadError("Dropbox write rate limited; pausing 30 minutes", {
               step: "dropbox_files_upload",
-              retry: rateLimitAttempt + 1,
-              retryInMs: delayMs,
+              retryInMs: DROPBOX_RATE_LIMIT_RETRY_MS,
               fileName: originalFileName,
               dropboxPath,
               dropboxError: parseDropboxErrorBody(uploadRes.body),
             });
-            rateLimitAttempt += 1;
-            await waitForDropboxRetry(delayMs);
-            continue;
           }
 
           break;
         }
 
         if (uploadRes.status !== 200) {
-          const errorMessage = parseDropboxUploadError(
-            uploadRes.body,
-            uploadRes.status,
-          );
+          const errorMessage =
+            uploadRes.status === 429
+              ? DROPBOX_RATE_LIMIT_ERROR
+              : parseDropboxUploadError(
+                  uploadRes.body,
+                  uploadRes.status,
+                );
           const userMessage = getUserFriendlyUploadError(
             uploadRes.body,
             uploadRes.status,
@@ -652,88 +807,60 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         }
 
         const uploadData = JSON.parse(uploadRes.body);
-        let sharedLink: string | null = null;
+        let linkResult = await resolveDropboxSharedLink(token, uploadData.path_display);
 
-        let lastLinkError = "Dropbox shared link could not be created";
-        let linkRateLimitAttempt = 0;
-        let linkOtherErrorAttempt = 0;
-        while (!sharedLink) {
-          const linkResponse = await fetch(
-            "https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings",
-            {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${token}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                path: uploadData.path_display,
-                settings: {
-                  requested_visibility: "public",
-                  audience: "public",
-                  access: "viewer",
-                },
-              }),
-            }
-          );
-          const linkData = await linkResponse.json().catch(() => ({}));
-          if (linkResponse.ok && linkData?.url) {
-            sharedLink = linkData.url;
-            break;
-          }
-
-          lastLinkError = linkData?.error_summary || linkData?.error?.error_summary || lastLinkError;
-
-          if (linkResponse.status === 429) {
-            const delayMs = getDropboxRetryDelayMs(
-              JSON.stringify(linkData),
-              linkResponse.headers,
-              linkRateLimitAttempt,
-            );
-            logDropboxUploadError("Dropbox shared-link rate limited; retrying", {
-              step: "dropbox_shared_link",
-              retry: linkRateLimitAttempt + 1,
-              retryInMs: delayMs,
-              dropboxPath: uploadData.path_display,
-              dropboxError: linkData,
-            });
-            linkRateLimitAttempt += 1;
-            await waitForDropboxRetry(delayMs);
-            continue;
-          }
-
-          if (String(lastLinkError).includes("shared_link_already_exists")) {
-            const existingResponse = await fetch(
-              "https://api.dropboxapi.com/2/sharing/list_shared_links",
-              {
-                method: "POST",
-                headers: {
-                  Authorization: `Bearer ${token}`,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({ path: uploadData.path_display, direct_only: true }),
-              },
-            );
-            const existingData = await existingResponse.json().catch(() => ({}));
-            sharedLink = existingData?.links?.[0]?.url || null;
-            if (sharedLink) break;
-          }
-
-          linkOtherErrorAttempt += 1;
-          if (linkOtherErrorAttempt < 4) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 2000));
-          } else {
-            break;
-          }
+        if (!linkResult.ok && linkResult.status === 401 && !tokenWasRefreshed) {
+          logDropboxUploadError("shared-link token expired", {
+            step: "dropbox_shared_link",
+            retry,
+            fileName: originalFileName,
+            dropboxPath: uploadData.path_display,
+            httpStatus: linkResult.status,
+            errorMessage: linkResult.error,
+          });
+          token = await refreshAccessToken();
+          tokenWasRefreshed = true;
+          linkResult = await resolveDropboxSharedLink(token, uploadData.path_display);
         }
-        if (!sharedLink) throw new Error(lastLinkError);
+
+        if (!linkResult.ok) {
+          const errorMessage =
+            linkResult.status === 429
+              ? DROPBOX_RATE_LIMIT_ERROR
+              : linkResult.error;
+          const userMessage =
+            linkResult.status === 429
+              ? t(UPLOAD_TOAST.tooManyRequests)
+              : linkResult.status === 401 || linkResult.status === 403
+                ? t(UPLOAD_TOAST.tokenExpired)
+                : t(UPLOAD_TOAST.generic);
+
+          logDropboxUploadError(
+            linkResult.status === 429
+              ? "Dropbox shared-link rate limited; pausing 30 minutes"
+              : "Dropbox shared-link failed",
+            {
+              step: "dropbox_shared_link",
+              retry,
+              retryInMs:
+                linkResult.status === 429 ? DROPBOX_RATE_LIMIT_RETRY_MS : undefined,
+              fileName: originalFileName,
+              dropboxPath: uploadData.path_display,
+              httpStatus: linkResult.status,
+              errorMessage,
+              userMessage,
+            },
+          );
+
+          return { ok: false, error: errorMessage, file: originalFileName, userMessage };
+        }
 
         const fileJson: FileUploadResult = {
           file_path: uploadData.path_display,
           dropbox_id: uploadData.id,
           file_extension: extension,
           file: originalFileName,
-          shared_link: sharedLink,
+          shared_link: linkResult.url,
         };
         return { ok: true, data: fileJson };
 
@@ -984,7 +1111,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
 
   const persistMediaBeforeUpload = useCallback(async (item: LocalUploadItem): Promise<LocalUploadItem> => {
     const root = FileSystem.documentDirectory;
-    if (!root) throw new Error("App storage is unavailable; media remains queued.");
+    if (!root) throw new Error(PERSIST_STORAGE_ERROR);
 
     const queued = withBatchId(item);
     const directory = `${root}pending_uploads/${encodeURIComponent(queued.batchId!)}/`;
@@ -992,8 +1119,14 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
 
     const durableUris: string[] = [];
     for (const [index, uri] of queued.image_data.entries()) {
-      if (!uri) continue;
+      if (!uri) {
+        throw new Error(PERSIST_MISSING_FILE_ERROR);
+      }
       if (uri.startsWith(root)) {
+        const durableInfo = await FileSystem.getInfoAsync(uri);
+        if (!durableInfo.exists) {
+          throw new Error(PERSIST_MISSING_FILE_ERROR);
+        }
         durableUris.push(uri);
         continue;
       }
@@ -1008,16 +1141,35 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         typeof existing.size === "number" &&
         typeof sourceInfo.size === "number" &&
         existing.size !== sourceInfo.size;
+
+      // Keep a finished local copy even if the original cache file is gone.
+      if (existing.exists && !incompleteCopy) {
+        durableUris.push(destination);
+        continue;
+      }
+
+      if (!sourceInfo.exists) {
+        throw new Error(PERSIST_MISSING_FILE_ERROR);
+      }
+
       if (incompleteCopy) {
         await FileSystem.deleteAsync(destination, { idempotent: true });
       }
-      if (!existing.exists || incompleteCopy) {
-        await FileSystem.copyAsync({ from: uri, to: destination });
-      }
+      await FileSystem.copyAsync({ from: uri, to: destination });
       durableUris.push(destination);
     }
 
-    const durableItem = { ...queued, image_data: durableUris };
+    if (durableUris.length === 0) {
+      throw new Error(PERSIST_MISSING_FILE_ERROR);
+    }
+
+    const durableItem = {
+      ...queued,
+      image_data: durableUris,
+      lastError: undefined,
+      sameErrorCount: 0,
+      pausedUntil: undefined,
+    };
     const originalKey = getQueueItemKey(item);
     let persistedQueue: LocalUploadItem[] = [];
     try {
@@ -1092,7 +1244,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
           return;
         }
 
-        const item = pendingQueue.find((queued) => !isRetryPaused(queued));
+        const item = pendingQueue.find((queued) => canRetryNow(queued));
         if (!item) {
           const delayMs = getNextRetryDelayMs(pendingQueue, API_RETRY_DELAY_MS);
           if (delayMs != null) scheduleApiRetry(delayMs);
@@ -1117,7 +1269,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         } else {
           apiErrorCountRef.current += 1;
           const errorMessage = normalizeRetryError(result.message || t("something_went_wrong"));
-          const updatedItem = applySameErrorFailure(item, errorMessage);
+          const updatedItem = applyRetryFailure(item, errorMessage);
           showUploadErrorOnce(`api:${getQueueItemKey(item)}`, errorMessage);
           await saveApiErrorToStorage(updatedItem, errorMessage);
           syncApiQueue(
@@ -1126,10 +1278,10 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
             ),
           );
 
-          if (isRetryPaused(updatedItem)) {
+          if (!canRetryNow(updatedItem)) {
             apiErrorCountRef.current = 0;
             const remaining = latestApiQueueRef.current;
-            const hasReadyItem = remaining.some((queued) => !isRetryPaused(queued));
+            const hasReadyItem = remaining.some((queued) => canRetryNow(queued));
             if (!hasReadyItem) {
               const delayMs = getNextRetryDelayMs(remaining, API_RETRY_DELAY_MS);
               if (delayMs != null) scheduleApiRetry(delayMs);
@@ -1144,7 +1296,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         isApiProcessingRef.current = false;
 
         const remaining = latestApiQueueRef.current;
-        const hasReadyItem = remaining.some((queued) => !isRetryPaused(queued));
+        const hasReadyItem = remaining.some((queued) => canRetryNow(queued));
 
         if (
           remaining.length > 0 &&
@@ -1192,7 +1344,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         return true;
       }
 
-      const batchItem = clearExpiredRetryPause(
+      const batchItem = ensureRetryPause(
         withBatchId({
           ...item,
           order_id: boundOrderId,
@@ -1202,7 +1354,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
       const itemKey = getQueueItemKey(batchItem);
       const trackingStartedAt = batchItem.tracking_started_at ?? Date.now();
 
-      if (isRetryPaused(batchItem)) {
+      if (!canRetryNow(batchItem)) {
         return true;
       }
 
@@ -1333,7 +1485,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
             failed.some((failure) => failure.file === sanitizeFileUri(uri)),
           );
           if (failedUris.length > 0) {
-            const failedItem = applySameErrorFailure(
+            const failedItem = applyRetryFailure(
               {
                 ...batchItem,
                 batchId: createBatchId(),
@@ -1475,7 +1627,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         });
 
         processingLocalKeysRef.current.delete(itemKey);
-        const failedItem = applySameErrorFailure(
+        const failedItem = applyRetryFailure(
           {
             ...batchItem,
             errorApiSentFor: sendErrorApi
@@ -1521,7 +1673,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         syncLocalQueue(refreshed.queue);
       }
 
-      const hasReadyItem = latestQueueRef.current.some((item) => !isRetryPaused(item));
+      const hasReadyItem = latestQueueRef.current.some((item) => canRetryNow(item));
       if (!hasReadyItem) {
         const delayMs = getNextRetryDelayMs(latestQueueRef.current, LOCAL_RETRY_DELAY_MS);
         if (delayMs != null) scheduleLocalRetry(delayMs, true);
@@ -1533,7 +1685,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
 
       try {
         const snapshot = latestQueueRef.current
-          .filter((item) => !isRetryPaused(item))
+          .filter((item) => canRetryNow(item))
           .filter((item) => !processingLocalKeysRef.current.has(getQueueItemKey(item)))
           .filter(
             (item, index, arr) =>
@@ -1545,12 +1697,33 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
           try {
             durableItems.push(await persistMediaBeforeUpload(item));
           } catch (error: any) {
+            const errorMessage = normalizeRetryError(
+              error?.message || PERSIST_COPY_ERROR,
+            );
+            const currentItem =
+              latestQueueRef.current.find((queued) =>
+                isSameLocalItem(queued, item),
+              ) || item;
+            const failedItem = applyRetryFailure(currentItem, errorMessage);
+
             console.error("[DropboxUpload] Could not persist queued media", {
               order_id: item.order_id,
               item_id: item.item_id,
               batch_id: item.batchId ?? null,
-              message: error?.message ?? String(error),
+              message: errorMessage,
+              sameErrorCount: failedItem.sameErrorCount ?? 0,
+              pausedUntil: failedItem.pausedUntil ?? null,
             });
+
+            showUploadErrorOnce(
+              `persist:${getQueueItemKey(failedItem)}:${errorMessage}`,
+              t(UPLOAD_TOAST.persistFailed),
+            );
+            syncLocalQueue(
+              latestQueueRef.current.map((queued) =>
+                isSameLocalItem(queued, currentItem) ? failedItem : queued,
+              ),
+            );
           }
         }
 
@@ -1570,7 +1743,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         setLoading(false);
         if (latestQueueRef.current.length > 0) {
           const remaining = latestQueueRef.current;
-          const allPaused = remaining.every((item) => isRetryPaused(item));
+          const allPaused = remaining.every((item) => !canRetryNow(item));
           if (allPaused || !localRetryTimerRef.current) {
             const delayMs = getNextRetryDelayMs(remaining, LOCAL_RETRY_DELAY_MS);
             if (delayMs != null) scheduleLocalRetry(delayMs, allPaused);
@@ -1578,7 +1751,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         }
       }
     },
-    [AccessToken, RefreshToken, processQueueItem, persistMediaBeforeUpload, setLocalImagesUploadbeforeData, syncLocalQueue, networkAvailable, notifyOfflineOnce, scheduleLocalRetry]
+    [AccessToken, RefreshToken, processQueueItem, persistMediaBeforeUpload, setLocalImagesUploadbeforeData, syncLocalQueue, networkAvailable, notifyOfflineOnce, scheduleLocalRetry, showUploadErrorOnce, t]
   );
 
   useEffect(() => {
@@ -1626,7 +1799,7 @@ export default function useDropboxUpload(t): UseDropboxUploadReturn {
         const mergedQueue = refreshExpiredRetryPauses([...persistedQueue]).queue;
         legacyErrors.forEach((item) => {
           if (!mergedQueue.some((queued) => isSameLocalItem(queued, item))) {
-            mergedQueue.push(clearExpiredRetryPause(item));
+            mergedQueue.push(ensureRetryPause(item));
           }
         });
         if (mergedQueue.length > 0) {
