@@ -70,9 +70,11 @@ import {
   wipeShiftLocalData,
   type ActiveShiftSession,
 } from "@/src/utils/shiftSession";
+import { FONTS } from "@/src/utils/storeData";
 import { Ionicons } from "@expo/vector-icons";
 import { useIsFocused } from "@react-navigation/native";
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import Animated, { Easing, LinearTransition, SlideInUp, SlideOutUp } from "react-native-reanimated";
 import { useTranslation } from "react-i18next";
 import {
   AppState,
@@ -136,8 +138,20 @@ export default function FilterScreen({ navigation, route }: any) {
   const [aaCommentVisible, setAaCommentVisible] = useState(false);
   const aaPendingLabelRef = useRef<PickupLabel | null>(null);
   const aaPhotosRef = useRef<any[]>([]);
-  const [SelectDate, setSelectDate] = useState<string>(SelectActiveDate || "");
+  const initialShiftDate =
+    !route?.params?.date &&
+    UserData?.user?.role === "chauffeur" &&
+    doesShiftBelongToUser(activeShift, UserData) &&
+    activeShift?.planning_date
+      ? toApiDateString(activeShift.planning_date) ||
+        String(activeShift.planning_date)
+      : "";
+  const [SelectDate, setSelectDate] = useState<string>(
+    initialShiftDate || SelectActiveDate || "",
+  );
   const [IsLoading, setLoading] = useState<boolean>(false);
+  const [isFetchingRegions, setIsFetchingRegions] = useState<boolean>(false);
+  const [regionListLoadedDate, setRegionListLoadedDate] = useState<string>("");
   const [AllFilterData, setAllFilterDataGet] = useState<object[]>([]);
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
@@ -169,6 +183,8 @@ export default function FilterScreen({ navigation, route }: any) {
   const [gpsTrackingStartDate, setGpsTrackingStartDate] = useState("");
   const [gpsTrackingStartTime, setGpsTrackingStartTime] = useState("");
   const [isTripSubmitting, setIsTripSubmitting] = useState(false);
+  const [isBannerClosingTrip, setIsBannerClosingTrip] = useState(false);
+  const restoredShiftDateRef = useRef(false);
   const [Loading, setIsLoading] = useState(false);
   const [bulkCommentVisible, setBulkCommentVisible] = useState(false);
   const [deviceLocationStatus, setDeviceLocationStatus] =
@@ -180,9 +196,12 @@ export default function FilterScreen({ navigation, route }: any) {
 
   const isPickupDropoffChauffeur = useMemo(
     () =>
-      (GloblyTypeSlide === 'pickup_dropoff' || SlideType === 'pickup_dropoff') &&
-      UserData?.user?.role === 'chauffeur',
-    [GloblyTypeSlide, SlideType, UserData?.user?.role],
+      (GloblyTypeSlide === "pickup_dropoff" ||
+        SlideType === "pickup_dropoff" ||
+        Type === "pickup_dropoff" ||
+        item?.type === "pickup_dropoff") &&
+      UserData?.user?.role === "chauffeur",
+    [GloblyTypeSlide, SlideType, Type, item?.type, UserData?.user?.role],
   );
 
   // Scan/open guard depends on slide type only (not role).
@@ -260,10 +279,24 @@ export default function FilterScreen({ navigation, route }: any) {
     };
   }, [Focused, UserData?.user?.role]);
 
-  const isShiftReadyForRegion = useMemo(
-    () => isShiftActiveForRegion(activeShift, selectRegionData?.id),
-    [activeShift, selectRegionData?.id],
+  const userActiveShift = useMemo(
+    () =>
+      isPickupDropoffChauffeur && doesShiftBelongToUser(activeShift, UserData)
+        ? activeShift
+        : null,
+    [isPickupDropoffChauffeur, activeShift, UserData],
   );
+
+  const isShiftReadyForRegion = useMemo(() => {
+    if (!userActiveShift || !selectRegionData?.id) return false;
+    const sameRegion =
+      String(userActiveShift.region_id) === String(selectRegionData.id);
+    const activeDate =
+      toApiDateString(userActiveShift.planning_date) ||
+      String(userActiveShift.planning_date || "");
+    const currentDate = toApiDateString(SelectDate) || String(SelectDate || "");
+    return sameRegion && (!activeDate || !currentDate || activeDate === currentDate);
+  }, [userActiveShift, selectRegionData?.id, SelectDate]);
 
   const isRouteReady = isDeviceLocationReady && isShiftReadyForRegion;
 
@@ -694,51 +727,48 @@ export default function FilterScreen({ navigation, route }: any) {
   ]);
 
 
+  // Restore active shift date on open / app reopen (chauffeur only).
   useEffect(() => {
     if (
-      !Focused ||
-      !isPickupDropoffChauffeur ||
-      !isShiftReadyForRegion ||
-      !SelectDate
+      restoredShiftDateRef.current ||
+      route?.params?.date ||
+      !userActiveShift?.planning_date
     ) {
       return;
     }
-
-    let updated: ActiveShiftSession | null = null;
-    setActiveShift((prev) => {
-      if (
-        !prev?.region_id ||
-        !prev.shiftActive ||
-        prev.planning_date === SelectDate
-      ) {
-        return prev;
-      }
-      updated = { ...prev, planning_date: SelectDate };
-      return updated;
-    });
-
-    if (!updated) {
-      return;
+    const shiftDate =
+      toApiDateString(userActiveShift.planning_date) ||
+      String(userActiveShift.planning_date);
+    if (shiftDate) {
+      restoredShiftDateRef.current = true;
+      setSelectDate(shiftDate);
     }
+  }, [userActiveShift?.planning_date, route?.params?.date]);
 
-    saveActiveShift(updated).catch(() => undefined);
-    saveShiftToRegistry(updated).catch(() => undefined);
-    saveTrackingRegion({
-      region_id: updated.region_id,
-      planning_date: SelectDate,
-    }).catch(() => undefined);
-  }, [
-    Focused,
-    SelectDate,
-    activeShift?.planning_date,
-    activeShift?.region_id,
-    isPickupDropoffChauffeur,
-    isShiftReadyForRegion,
-    setActiveShift,
-  ]);
-
+  const handleCloseActiveTripFromBanner = useCallback(async () => {
+    if (!userActiveShift || isBannerClosingTrip) return;
+    setIsBannerClosingTrip(true);
+    try {
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const endedAt = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+      const ok = await endPreviousTrip(userActiveShift, endedAt);
+      if (ok) {
+        setToast({
+          top: 45,
+          text: t("Shift closed successfully"),
+          type: "success",
+          visible: true,
+        });
+      }
+    } finally {
+      setIsBannerClosingTrip(false);
+    }
+  }, [userActiveShift, isBannerClosingTrip, endPreviousTrip, setToast, t]);
 
   const getFilterDataFun = useCallback(async () => {
+    const requestedDateStr = toApiDateString(SelectDate) || String(SelectDate || "");
+    setIsFetchingRegions(true);
     try {
       const payload = {
         token: UserData?.user?.verify_token,
@@ -805,17 +835,38 @@ export default function FilterScreen({ navigation, route }: any) {
         }
 
         // Prefer active shift region when Filter opens / refreshes
-        if (!selectedRegion && activeShift?.shiftActive && activeShift.region_id != null) {
+        const activeShiftDate =
+          toApiDateString(userActiveShift?.planning_date) ||
+          String(userActiveShift?.planning_date || "");
+        const currentApiDate =
+          toApiDateString(SelectDate) || String(SelectDate || "");
+        const isViewingActiveShiftDate = Boolean(
+          userActiveShift &&
+            (!activeShiftDate || !currentApiDate || activeShiftDate === currentApiDate),
+        );
+
+        let activeShiftRegionMissing = false;
+        if (!selectedRegion && isViewingActiveShiftDate && userActiveShift?.region_id != null) {
           const shiftRegion = newData.find(
             (region: any) =>
-              String(region?.id) === String(activeShift.region_id),
+              String(region?.id) === String(userActiveShift.region_id),
           );
           if (shiftRegion) {
             selectedRegion = shiftRegion;
+          } else {
+            activeShiftRegionMissing = true;
           }
         }
 
-        if (!selectedRegion && selectRegionData?.id) {
+        if (!selectedRegion && activeShiftRegionMissing) {
+          const userPickedInList = selectRegionData?.id
+            ? newData.find(
+                (region: any) =>
+                  String(region?.id) === String(selectRegionData.id),
+              )
+            : null;
+          selectedRegion = userPickedInList || null;
+        } else if (!selectedRegion && selectRegionData?.id) {
           const matchedRegion = newData.find(
             (region: any) => String(region?.id) === String(selectRegionData.id),
           );
@@ -829,13 +880,13 @@ export default function FilterScreen({ navigation, route }: any) {
           dropoff: selectedRegion?.deliver_orders?.length || 0,
         });
 
-        if (selectedRegion?.id && selectedRegion?.id !== selectRegionData?.id) {
+        if (selectedRegion?.id) {
           setSelectRegionData(selectedRegion);
+        } else {
+          setSelectRegionData(null);
         }
 
-        const regionForDetails = selectedRegion?.id
-          ? selectedRegion
-          : selectRegionData;
+        const regionForDetails = selectedRegion?.id ? selectedRegion : null;
 
         if (regionForDetails?.id) {
           await RegionDetailsDataFun(regionForDetails);
@@ -844,11 +895,9 @@ export default function FilterScreen({ navigation, route }: any) {
         }
       } else {
         setAllFilterDataGet([]);
-
-        if (!selectRegionData?.id) {
-          setSelectRegionData(null);
-        }
-
+        setTemopryryDataStore([]);
+        setTotalCountParcel({ pickup: 0, dropoff: 0 });
+        setSelectRegionData(null);
         setRegionOrderData([]);
 
         if (response?.message && response?.message !== "No Data Found.") {
@@ -861,14 +910,12 @@ export default function FilterScreen({ navigation, route }: any) {
         }
       }
     } catch (error: any) {
-      console.error("Get FilterWise Data Error:", error);
+      console.warn("Get FilterWise Data Error:", error?.message || error);
 
       setAllFilterDataGet([]);
-
-      if (!selectRegionData?.id) {
-        setSelectRegionData(null);
-      }
-
+      setTemopryryDataStore([]);
+      setTotalCountParcel({ pickup: 0, dropoff: 0 });
+      setSelectRegionData(null);
       setRegionOrderData([]);
 
       setToast({
@@ -877,6 +924,11 @@ export default function FilterScreen({ navigation, route }: any) {
         type: "error",
         visible: true,
       });
+    } finally {
+      setIsFetchingRegions(false);
+      if (requestedDateStr) {
+        setRegionListLoadedDate(requestedDateStr);
+      }
     }
   }, [
     SelectDate,
@@ -885,8 +937,7 @@ export default function FilterScreen({ navigation, route }: any) {
     item?.type,
     Type,
     selectRegionData?.id,
-    activeShift?.shiftActive,
-    activeShift?.region_id,
+    userActiveShift,
   ]);
 
   const parcelVerifyFlow = useParcelVerifyFlow({
@@ -1194,11 +1245,14 @@ export default function FilterScreen({ navigation, route }: any) {
   }
 
   useEffect(() => {
-    if (selectRegionData?.id) {
+    if (selectRegionData?.id && AllFilterData?.length > 0) {
       const matchedRegion = TemopryryDataStore.find(
-        (item: any) => item?.id === selectRegionData?.id,
+        (item: any) => String(item?.id) === String(selectRegionData?.id),
       );
-      setTotalCountParcel({ pickup: matchedRegion?.pickup_orders?.length || 0, dropoff: matchedRegion?.deliver_orders?.length || 0 })
+      setTotalCountParcel({
+        pickup: matchedRegion?.pickup_orders?.length || 0,
+        dropoff: matchedRegion?.deliver_orders?.length || 0,
+      });
     } else {
       setTotalCountParcel({ pickup: 0, dropoff: 0 });
     }
@@ -1207,17 +1261,44 @@ export default function FilterScreen({ navigation, route }: any) {
     }
   }, [
     selectRegionData,
+    AllFilterData,
     TemopryryDataStore,
     isShiftReadyForRegion,
     deviceLocationStatus,
     syncTrackingFlag,
   ]);
 
+  const activeShiftDateStr =
+    toApiDateString(userActiveShift?.planning_date) ||
+    String(userActiveShift?.planning_date || "");
+  const currentDateStr = toApiDateString(SelectDate) || String(SelectDate || "");
+  const isOnActiveShiftDate =
+    Boolean(activeShiftDateStr) && activeShiftDateStr === currentDateStr;
+  const activeShiftRegionInList = Boolean(
+    userActiveShift &&
+      isOnActiveShiftDate &&
+      AllFilterData.some(
+        (r: any) => String(r?.id) === String(userActiveShift.region_id),
+      ),
+  );
+  const isCurrentDateLoaded =
+    Boolean(currentDateStr) &&
+    !isFetchingRegions &&
+    regionListLoadedDate === currentDateStr;
+  const showActiveShiftBanner =
+    Boolean(userActiveShift) &&
+    isCurrentDateLoaded &&
+    !IsLoading &&
+    (!isShiftReadyForRegion || (isOnActiveShiftDate && !activeShiftRegionInList));
+  const activeShiftBannerMessage =
+    isOnActiveShiftDate && !activeShiftRegionInList
+      ? `${t("Trip is active for")} ${activeShiftDateStr}, ${t("but region is not available")}`
+      : `${t("Trip is active for")} ${userActiveShift?.region_name || activeShiftDateStr} (${activeShiftDateStr})`;
 
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.wrapper}>
-        <View style={styles.Header}>
+        <View style={[styles.Header, { zIndex: 20 }]}>
           <DetailsHeader
             title={t(item?.item_title || GloblySlideTitle || "")}
             right={
@@ -1234,6 +1315,69 @@ export default function FilterScreen({ navigation, route }: any) {
             }
           />
         </View>
+        <Animated.View
+          layout={LinearTransition.duration(350).easing(Easing.out(Easing.cubic))}
+          style={{
+            overflow: "hidden",
+            zIndex: 10,
+            marginTop: showActiveShiftBanner ? -16 : 0,
+            marginBottom: showActiveShiftBanner ? 14 : 0,
+          }}
+        >
+          {showActiveShiftBanner ? (
+            <Animated.View
+              entering={SlideInUp.duration(1500).easing(Easing.out(Easing.cubic))}
+              exiting={SlideOutUp.duration(600).easing(Easing.inOut(Easing.cubic))}
+              style={{
+                width: "100%",
+                backgroundColor: "#FFD9D9",
+                paddingHorizontal: 14,
+                paddingVertical: 8,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                borderBottomLeftRadius: 6,
+                borderBottomRightRadius: 6,
+              }}
+            >
+              <Text
+                style={{
+                  flex: 1,
+                  color: "#FF0000",
+                  fontSize: 12.5,
+                  lineHeight: 16,
+                  fontFamily: FONTS.Medium,
+                }}
+                numberOfLines={2}
+              >
+                {activeShiftBannerMessage}
+              </Text>
+              <Pressable
+                onPress={handleCloseActiveTripFromBanner}
+                disabled={isBannerClosingTrip}
+                style={{
+                  backgroundColor: "#E52525",
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 5,
+                  opacity: isBannerClosingTrip ? 0.65 : 1,
+                }}
+              >
+                <Text
+                  style={{
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontFamily: FONTS.SemiBold,
+                  }}
+                  numberOfLines={1}
+                >
+                  {isBannerClosingTrip ? t("Closing...") : t("Close Trip")}
+                </Text>
+              </Pressable>
+            </Animated.View>
+          ) : null}
+        </Animated.View>
         <ScrollView
           style={{ flex: 1, marginTop: -20, paddingTop: 15 }}
           contentContainerStyle={styles.ContainerStyle}

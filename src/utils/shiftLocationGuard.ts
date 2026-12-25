@@ -4,6 +4,7 @@ import {
   setChauffeurLocation,
 } from '@/src/utils/chauffeurLocationCache';
 import {
+  LIVE_LOCATION_REASON,
   type LiveLocationReason,
   REQUIRED_CHAUFFEUR_ROLE,
   resolveTrackingContext,
@@ -28,6 +29,7 @@ import {
   consumePendingShiftClose,
   disableShiftLocationGuard as nativeDisableShiftLocationGuard,
   enableShiftLocationGuard as nativeEnableShiftLocationGuard,
+  isTracking as isNativeDriverTracking,
   type ShiftForceClosedEvent,
 } from 'expo-driver-location';
 
@@ -239,6 +241,9 @@ export async function enableShiftLocationGuard(
   enableInFlightKey = guardKey;
   enableInFlight = (async () => {
     try {
+      const nativeAlreadyTracking = await isNativeDriverTracking().catch(
+        () => false,
+      );
       const orderId = await getLastScannedOrderId();
       await nativeEnableShiftLocationGuard({
         apiUrl: apiConstants.update_driver_live_location,
@@ -255,18 +260,26 @@ export async function enableShiftLocationGuard(
         seedLongitude,
         ...(orderId ? { orderId } : {}),
       });
+      const wasAlreadyActiveForShift =
+        enabledGuardKey != null &&
+        enabledGuardKey.startsWith(`${userId}:${region_id}:`);
       enabledGuardKey = guardKey;
       driverLocLog('guard_on', {
         region_id,
         planning_date: resolvedPlanningDate,
         user_id: userId,
       });
-      await sendSilentIsActiveOn(
-        userData,
-        region_id,
-        resolvedPlanningDate,
-        reason,
-      );
+      const skipSilentPing =
+        wasAlreadyActiveForShift ||
+        (reason === LIVE_LOCATION_REASON.SHIFT_RESUMED && nativeAlreadyTracking);
+      if (!skipSilentPing) {
+        await sendSilentIsActiveOn(
+          userData,
+          region_id,
+          resolvedPlanningDate,
+          reason,
+        );
+      }
       return true;
     } catch (error) {
       driverLocWarn('guard_on', { ok: 0, reason: String(error) });
