@@ -1,9 +1,11 @@
 import apiConstants from "@/src/api/apiConstants";
 import { Images } from "@/src/assets/images";
+import { useBottomTabBarSpacing } from "@/src/bottomTabs/BottomTabBarSpacingContext";
 import AnimatedModal from "@/src/components/AnimatedModal";
 import CameraPermissionSheet from "@/src/components/CameraPermissionSheet";
 import ConformationModal from "@/src/components/ConformationModal";
 import DeliveryExtraFields from "@/src/components/DeliveryExtraFields";
+import GlassIconButton from "@/src/components/GlassIconButton";
 import { useErrorHandle } from "@/src/components/ErrorHandle";
 import { goBackOrPopTo } from "@/src/components/goBackOrPopTo";
 import InvalidQRModal from "@/src/components/InvalidQRModal";
@@ -14,10 +16,9 @@ import PickUpBox from "@/src/components/PickUpBox";
 import PickupLabelSheet from "@/src/components/PickupLabelSheet";
 import PickupPlannedSheet from "@/src/components/PickupPlannedSheet";
 import ScannerInfoModal from "@/src/components/ScannerInfoModal";
-import { useAdditionalAddressScanner } from "@/src/hooks/useAdditionalAddressScanner";
-import { OPHALEN_PICKUP_LABEL_ID } from "@/src/utils/additionalAddressPickup";
 import SecondCustomModal from "@/src/components/SecondCustomModal";
 import SignatureModal from "@/src/components/SignatureModal";
+import ValidationError, { mergedFieldError } from "@/src/components/ValidationError";
 import VerifyErrorSheet from "@/src/components/VerifyErrorSheet";
 import { GlobalContextData } from "@/src/context/GlobalContext";
 import {
@@ -28,6 +29,7 @@ import {
   useParcelVerifySession,
 } from "@/src/context/ParcelVerifySessionContext";
 import { DropboxContext } from "@/src/context/UploadProider";
+import { useAdditionalAddressScanner } from "@/src/hooks/useAdditionalAddressScanner";
 import {
   openAppSettings,
   recheckCameraAccess,
@@ -35,6 +37,7 @@ import {
   retryCameraPermission,
   type CameraAccessStatus,
 } from "@/src/hooks/useCameraPermission";
+import { OPHALEN_PICKUP_LABEL_ID } from "@/src/utils/additionalAddressPickup";
 import ApiService from "@/src/utils/Apiservice";
 import { Colors } from "@/src/utils/colors.js";
 import {
@@ -123,6 +126,7 @@ import {
   CameraType,
   CameraView,
 } from "expo-camera";
+import { LinearGradient } from "expo-linear-gradient";
 import { goBack } from "expo-router/build/global-state/routing";
 import React, {
   useCallback,
@@ -138,6 +142,7 @@ import {
   AppState,
   FlatList,
   Image,
+  ImageBackground,
   InteractionManager,
   Keyboard,
   Platform,
@@ -163,6 +168,7 @@ import ReAnimated, {
   withTiming,
 } from "react-native-reanimated";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import Svg, { Defs, Mask, Path, Rect } from "react-native-svg";
 export default function ScannerScreens({ navigation, route }: any) {
   const { setSessionDeliveryLabel } = useParcelVerifySession();
   const {
@@ -236,6 +242,7 @@ export default function ScannerScreens({ navigation, route }: any) {
   const [HouseNumber, setHouseNumber] = useState<string>("");
   const [DeliveryCoordsState, setDeliveryCoordsState] = useState<DeliveryCoords>(null);
   const [Commenterror, setCommentError] = useState<string>("");
+  const [descriptionFocused, setDescriptionFocused] = useState(false);
   const [SelectPlace, setSelectPlace] = useState<object | any>(null);
   const [comment, setComment] = useState<boolean | any>(false);
   const [commentPopupMounted, setCommentPopupMounted] = useState(false);
@@ -479,6 +486,48 @@ export default function ScannerScreens({ navigation, route }: any) {
   const { ErrorHandle } = useErrorHandle();
   const [cameraKey, setCameraKey] = useState(1);
   const { top, bottom } = useSafeAreaInsets();
+  const bottomTabBarSpace = useBottomTabBarSpacing(0);
+  const cameraBottomClearance = Math.max(bottom, bottomTabBarSpace);
+  const [cameraSurfaceSize, setCameraSurfaceSize] = useState({
+    width: 0,
+    height: 0,
+  });
+
+  const scanLayout = useMemo(() => {
+    const surfaceW = cameraSurfaceSize.width;
+    const surfaceH = cameraSurfaceSize.height;
+    if (surfaceW <= 0 || surfaceH <= 0) {
+      return null;
+    }
+    const visibleH = Math.max(0, surfaceH - cameraBottomClearance);
+    const pillHeight = 38;
+    const pillGap = 20;
+    const topTorchPad = 16;
+    const topReserved = topTorchPad + 48 + 12;
+    const minFrameTop = topReserved + pillHeight + pillGap;
+    const maxFrameForHeight = Math.max(
+      180,
+      visibleH - minFrameTop - 16,
+    );
+    const frameSize = Math.round(
+      Math.max(180, Math.min(270, surfaceW - 64, maxFrameForHeight)),
+    );
+    const frameX = (surfaceW - frameSize) / 2;
+    const centeredY = (visibleH - frameSize) / 2;
+    const frameY = Math.max(
+      topTorchPad + pillHeight + pillGap,
+      Math.min(centeredY, visibleH - frameSize - 16),
+    );
+    const pillTop = Math.max(topTorchPad, frameY - pillHeight - pillGap);
+    return {
+      surfaceW,
+      surfaceH,
+      frameSize,
+      frameX,
+      frameY,
+      pillTop,
+    };
+  }, [cameraSurfaceSize.width, cameraSurfaceSize.height, cameraBottomClearance]);
   const [SignatureLoader, setSignatureLoader] = useState<boolean>(false);
   const [ShowDeliveryLabelList, setShowDeliveryLabelList] = useState(0);
   const [DropBoxUploadImageData, setDropBoxUploadImageData] = useState<any[]>([]);
@@ -3245,8 +3294,84 @@ commentFunRef.current = CommentFun;
 
   return (
     <GestureHandlerRootView key={refreshKey} style={styles.container}>
-      {
-        Focused && cameraGranted && !showSig && !comment && !showQRError && (
+      <View style={[styles.ScannerTopArea, { paddingTop: Math.max(top, 14) + 6 }]}>
+        <View style={styles.ScannerHeaderRow}>
+          <Text style={styles.ScannerHeaderTitle} numberOfLines={1}>
+            {t("Order Scanning...")}
+          </Text>
+          <Pressable
+            onPress={goBack}
+            hitSlop={10}
+            style={({ pressed }) => [
+              styles.CloseGradientWrap,
+              { opacity: pressed ? 0.85 : 1 },
+            ]}
+          >
+            <LinearGradient
+              colors={["#FF0000", "#B31616"]}
+              start={{ x: 0.5, y: 0 }}
+              end={{ x: 0.5, y: 1 }}
+              style={styles.CloseGradientButton}
+            >
+              <Ionicons name="close" size={22} color={Colors.white} />
+            </LinearGradient>
+          </Pressable>
+        </View>
+
+        <View style={styles.ScannerModeTabs}>
+          <Pressable
+            style={[
+              styles.ScannerModeTab,
+              !manualEntryOpen && styles.ScannerModeTabActive,
+            ]}
+            onPress={() => {
+              Keyboard.dismiss();
+              setManualEntryOpen(false);
+            }}
+          >
+            <Text
+              style={[
+                styles.ScannerModeTabText,
+                !manualEntryOpen && styles.ScannerModeTabTextActive,
+              ]}
+              numberOfLines={1}
+            >
+              {t("QR Code")}
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[
+              styles.ScannerModeTab,
+              manualEntryOpen && styles.ScannerModeTabActive,
+            ]}
+            onPress={() => setManualEntryOpen(true)}
+          >
+            <Text
+              style={[
+                styles.ScannerModeTabText,
+                manualEntryOpen && styles.ScannerModeTabTextActive,
+              ]}
+              numberOfLines={1}
+            >
+              {t("Manual Entry")}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+
+      <View
+        style={styles.CameraSurface}
+        onLayout={(e) => {
+          const { width: w, height: h } = e.nativeEvent.layout;
+          if (
+            Math.round(w) !== Math.round(cameraSurfaceSize.width) ||
+            Math.round(h) !== Math.round(cameraSurfaceSize.height)
+          ) {
+            setCameraSurfaceSize({ width: w, height: h });
+          }
+        }}
+      >
+        {Focused && cameraGranted && !showSig && !comment && !showQRError && (
           <CameraView
             ref={cameraRef}
             key={cameraKey}
@@ -3262,49 +3387,123 @@ commentFunRef.current = CommentFun;
             }}
           />
         )}
-      <Image
-        source={Images.ScannerCenter}
-        style={{ width, height, position: "absolute" }}
-      />
 
-      <View style={[styles.TopIcon, { top: top ? top * 1.2 : 40 }]}>
-        <TouchableOpacity
-          style={styles.Button}
-          onPress={() => setFlashEnabled(!flashEnabled)}
-        >
-          <Ionicons
-            name={flashEnabled ? "flash-sharp" : "flash-outline"}
-            size={24}
-            color={Colors.white}
-          />
-        </TouchableOpacity>
+        {scanLayout ? (
+          <View pointerEvents="none" style={styles.ScanOverlay}>
+            <Svg
+              width={scanLayout.surfaceW}
+              height={scanLayout.surfaceH}
+              style={StyleSheet.absoluteFill}
+            >
+              <Defs>
+                <Mask id="scanCutoutMask">
+                  <Rect
+                    width={scanLayout.surfaceW}
+                    height={scanLayout.surfaceH}
+                    fill="#FFFFFF"
+                  />
+                  <Rect
+                    x={scanLayout.frameX}
+                    y={scanLayout.frameY}
+                    width={scanLayout.frameSize}
+                    height={scanLayout.frameSize}
+                    rx={28}
+                    ry={28}
+                    fill="#000000"
+                  />
+                </Mask>
+              </Defs>
+              <Rect
+                width={scanLayout.surfaceW}
+                height={scanLayout.surfaceH}
+                fill="rgba(0, 0, 0, 0.58)"
+                mask="url(#scanCutoutMask)"
+              />
+            </Svg>
 
-        {!manualEntryOpen ? (
-          <TouchableOpacity
-            style={styles.ManualEntryChip}
-            activeOpacity={0.85}
-            onPress={() => setManualEntryOpen(true)}
+            <View
+              style={[
+                styles.ScanFrameOverlayWrap,
+                {
+                  top: scanLayout.frameY - 4,
+                  left: scanLayout.frameX - 4,
+                  width: scanLayout.frameSize + 8,
+                  height: scanLayout.frameSize + 8,
+                },
+              ]}
+            >
+              <Svg
+                width={scanLayout.frameSize + 8}
+                height={scanLayout.frameSize + 8}
+                viewBox="0 0 278 278"
+              >
+                <Path
+                  d="M 4 78 L 4 32 A 28 28 0 0 1 32 4 L 78 4"
+                  stroke="#24B44B"
+                  strokeWidth={7}
+                  strokeLinecap="round"
+                  fill="none"
+                />
+                <Path
+                  d="M 200 4 L 246 4 A 28 28 0 0 1 274 32 L 274 78"
+                  stroke="#24B44B"
+                  strokeWidth={7}
+                  strokeLinecap="round"
+                  fill="none"
+                />
+                <Path
+                  d="M 4 200 L 4 246 A 28 28 0 0 0 32 274 L 78 274"
+                  stroke="#24B44B"
+                  strokeWidth={7}
+                  strokeLinecap="round"
+                  fill="none"
+                />
+                <Path
+                  d="M 200 274 L 246 274 A 28 28 0 0 0 274 246 L 274 200"
+                  stroke="#24B44B"
+                  strokeWidth={7}
+                  strokeLinecap="round"
+                  fill="none"
+                />
+              </Svg>
+            </View>
+          </View>
+        ) : null}
+
+        {!manualEntryOpen && scanLayout ? (
+          <>
+            <View
+              pointerEvents="none"
+              style={[styles.AlignPillRow, { top: scanLayout.pillTop }]}
+            >
+              <View style={styles.AlignPill}>
+                <Image
+                  source={Images.AlignQRCODEBG}
+                  style={styles.AlignPillBgImage}
+                  resizeMode="stretch"
+                />
+                <Text style={styles.AlignPillText} numberOfLines={1}>
+                  {t("Align QR code")}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.TorchButtonWrap}>
+              <GlassIconButton
+                icon="zap"
+                active={flashEnabled}
+                accessibilityLabel={t("Flash")}
+                onPress={() => setFlashEnabled(!flashEnabled)}
+              />
+            </View>
+          </>
+        ) : null}
+
+        {manualEntryOpen ? (
+          <ReAnimated.View
+            entering={FadeIn.duration(180)}
+            style={[styles.ManualEntryPanel, { top: 16 }]}
           >
-            <Ionicons name="keypad-outline" size={16} color={Colors.white} />
-            <Text style={styles.ManualEntryChipText}>{t("Enter code")}</Text>
-          </TouchableOpacity>
-        ) : (
-          <View style={{ width: 1 }} />
-        )}
-
-        <TouchableOpacity style={[styles.Button,]} onPress={goBack}>
-          <Image source={Images.Close} style={styles.Icons} />
-        </TouchableOpacity>
-      </View>
-
-      {manualEntryOpen ? (
-        <ReAnimated.View
-          entering={FadeIn.duration(180)}
-          style={[
-            styles.ManualEntryPanel,
-            { top: (top ? top * 1.2 : 40) + 56 },
-          ]}
-        >
           <View style={styles.ManualEntryHeader}>
             <Text style={styles.ManualEntryTitle}>{t("Enter QR details")}</Text>
             <TouchableOpacity
@@ -3372,6 +3571,7 @@ commentFunRef.current = CommentFun;
           </TouchableOpacity>
         </ReAnimated.View>
       ) : null}
+      </View>
 
       <CameraPermissionSheet
         visible={cameraPermissionSheet.visible}
@@ -3981,16 +4181,26 @@ commentFunRef.current = CommentFun;
                   {isCommentOptional ? ` (${t("optional")})` : ''}
                 </Text>
                 <TextInput
-                  style={styles.TextArea}
+                  style={[
+                    styles.TextArea,
+                    !!Commenterror && styles.TextAreaError,
+                    !!Commenterror && mergedFieldError,
+                    descriptionFocused && styles.TextAreaFocused,
+                  ]}
                   value={Description}
-                  onChangeText={setDescrition}
+                  onChangeText={(text) => {
+                    setDescrition(text);
+                    if (Commenterror) setCommentError("");
+                  }}
                   placeholder={t("Type here...")}
                   multiline
                   placeholderTextColor={Colors.black}
                   numberOfLines={5}
                   textAlignVertical="top"
+                  onFocus={() => setDescriptionFocused(true)}
+                  onBlur={() => setDescriptionFocused(false)}
                 />
-                {Commenterror ? <Text style={styles.Error}>{Commenterror}</Text> : null}
+                <ValidationError message={Commenterror} />
               </View>
 
 <TouchableOpacity
@@ -4080,7 +4290,141 @@ commentFunRef.current = CommentFun;
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "black",
+    backgroundColor: Colors.white,
+  },
+  ScannerTopArea: {
+    backgroundColor: Colors.white,
+    paddingHorizontal: 20,
+    paddingBottom: 18,
+  },
+  ScannerHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 18,
+  },
+  ScannerHeaderTitle: {
+    fontSize: 18,
+    fontFamily: FONTS.OutfitSemiBold,
+    color: Colors.black,
+    includeFontPadding: false,
+  },
+  CloseGradientWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 4,
+    overflow: "hidden",
+    boxShadow: "0px 5px 15px 0px rgba(0, 0, 0, 0.05)",
+  },
+  CloseGradientButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 4,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  ScannerModeTabs: {
+    alignSelf: "center",
+    minWidth: 210,
+    height: 45,
+    borderRadius: 5,
+    backgroundColor: Colors.white,
+    borderWidth: 1,
+    borderColor: "#E0E5EA",
+    padding: 4,
+    flexDirection: "row",
+    alignItems: "center",
+    boxShadow: "0px 5px 15px 0px rgba(0, 0, 0, 0.05)",
+  },
+  ScannerModeTab: {
+    flex: 1,
+    height: "100%",
+    paddingHorizontal: 14,
+    borderRadius: 4,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  ScannerModeTabActive: {
+    backgroundColor: "#4E83E7",
+  },
+  ScannerModeTabText: {
+    fontSize: 13,
+    fontFamily: FONTS.OutfitSemiBold,
+    color: Colors.black,
+    includeFontPadding: false,
+  },
+  ScannerModeTabTextActive: {
+    color: Colors.white,
+  },
+  CameraSurface: {
+    flex: 1,
+    borderTopLeftRadius: 30,
+    borderTopRightRadius: 30,
+    overflow: "hidden",
+    backgroundColor: "#000000",
+  },
+  ScanOverlay: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  ScanFrameOverlayWrap: {
+    position: "absolute",
+  },
+  AlignPillRow: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    zIndex: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  TorchButtonWrap: {
+    position: "absolute",
+    top: 16,
+    right: 16,
+    zIndex: 11,
+  },
+  AlignPill: {
+    alignSelf: "center",
+    minWidth: 138,
+    height: 38,
+    paddingHorizontal: 15,
+    borderRadius: 40,
+    // overflow: "hidden",
+    // backgroundColor: "transparent",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  AlignPillBgImage: {
+    ...StyleSheet.absoluteFillObject,
+    width: "100%",
+    height: "100%",
+    borderRadius: 40,
+  },
+  AlignPillText: {
+    fontSize: 13,
+    fontFamily: FONTS.OutfitSemiBold,
+    color: Colors.white,
+    includeFontPadding: false,
+  },
+  CircleControlButton: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: "transparent",
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  CircleControlBgImage: {
+    borderRadius: 23,
+  },
+  CircleControlCombo: {
+    width: 46,
+    height: 46,
+  },
+  CircleControlButtonActive: {
+    borderWidth: 1.5,
+    borderColor: "rgba(255, 214, 10, 0.75)",
   },
   Box: {
     width: 30,
@@ -4276,6 +4620,14 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.Regular,
     color: Colors.black,
     marginTop: 10,
+    borderWidth: 1,
+    borderColor: Colors.litegray,
+  },
+  TextAreaFocused: {
+    borderColor: Colors.primary,
+  },
+  TextAreaError: {
+    borderColor: "#E8A0A0",
   },
   ButtonSubmit: {
     width: "100%",
