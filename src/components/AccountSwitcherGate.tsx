@@ -116,6 +116,7 @@ export default function AccountSwitcherGate({
     setCompanyLogo,
     setPermission,
     setGOOGLE_API_KEY,
+    activeShift,
     setActiveShift,
     setIsGpsTracking,
     setToast,
@@ -387,6 +388,41 @@ export default function AccountSwitcherGate({
 
   const softActivateAccount = useCallback(
     async (account: SavedAccount) => {
+      // If outgoing user has an active shift, close it cleanly before switching.
+      try {
+        const { doesShiftBelongToUser, wipeShiftLocalData } = await import(
+          "@/src/utils/shiftSession"
+        );
+        const { stopNativeDriverTracking } = await import(
+          "@/src/utils/nativeDriverLocation"
+        );
+        const { disableShiftLocationGuard } = await import(
+          "@/src/utils/shiftLocationGuard"
+        );
+
+        if (doesShiftBelongToUser(activeShift, UserData) && activeShift) {
+          const { tripOff } = await import("@/src/utils/regionTripApi");
+          const now = new Date();
+          const pad = (n: number) => String(n).padStart(2, "0");
+          const ended_at = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+          await tripOff({
+            UserData,
+            region_id: activeShift.region_id,
+            planning_date: activeShift.planning_date,
+            ended_at,
+          }).catch(() => undefined);
+          await wipeShiftLocalData(
+            activeShift.region_id,
+            "account_switch",
+          ).catch(() => undefined);
+        }
+
+        await stopNativeDriverTracking().catch(() => undefined);
+        await disableShiftLocationGuard().catch(() => undefined);
+      } catch {
+        // Never block account switch if cleanup fails
+      }
+
       const session = account.session;
       const rawUser = session?.USERDATA;
       const nextUserData = rawUser?.data?.user
@@ -448,6 +484,8 @@ export default function AccountSwitcherGate({
       });
     },
     [
+      UserData,
+      activeShift,
       applyDropboxFromCompanyData,
       resetAddForm,
       setActiveShift,
@@ -1219,6 +1257,18 @@ export default function AccountSwitcherGate({
         {(loading || switching) && (
           <View style={styles.loadingOverlay} pointerEvents="auto">
             <ActivityIndicator size="large" color={Colors.white} />
+            {switching ? (
+              <Text
+                style={{
+                  marginTop: 12,
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontFamily: FONTS.SemiBold,
+                }}
+              >
+                {t("Switching...")}
+              </Text>
+            ) : null}
           </View>
         )}
       </Modal>
