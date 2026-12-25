@@ -499,10 +499,65 @@ export default function ScannerScreens({ navigation, route }: any) {
     LColor: Colors.black,
     onPress: () => { },
   });
-  const playBeep = useCallback(async () => {
-    const { sound } = await Audio.Sound.createAsync(Images.ScannerSound);
-    await sound.playAsync();
+  const beepSoundRef = useRef<Audio.Sound | null>(null);
+  const beepLoadPromiseRef = useRef<Promise<Audio.Sound | null> | null>(null);
+  const isBeepUnmountedRef = useRef(false);
+
+  const loadBeepSound = useCallback(async (): Promise<Audio.Sound | null> => {
+    if (isBeepUnmountedRef.current) return null;
+    if (beepSoundRef.current) return beepSoundRef.current;
+    if (beepLoadPromiseRef.current) return beepLoadPromiseRef.current;
+
+    const loadPromise = (async () => {
+      try {
+        const { sound } = await Audio.Sound.createAsync(Images.ScannerSound);
+        if (isBeepUnmountedRef.current) {
+          await sound.unloadAsync().catch(() => undefined);
+          return null;
+        }
+        beepSoundRef.current = sound;
+        return sound;
+      } catch {
+        return null;
+      } finally {
+        beepLoadPromiseRef.current = null;
+      }
+    })();
+
+    beepLoadPromiseRef.current = loadPromise;
+    return loadPromise;
   }, []);
+
+  useEffect(() => {
+    isBeepUnmountedRef.current = false;
+    void loadBeepSound();
+
+    return () => {
+      isBeepUnmountedRef.current = true;
+      const loadedSound = beepSoundRef.current;
+      beepSoundRef.current = null;
+      if (loadedSound) {
+        void loadedSound.unloadAsync().catch(() => undefined);
+      }
+    };
+  }, [loadBeepSound]);
+
+  const playBeep = useCallback(async () => {
+    const sound = beepSoundRef.current ?? (await loadBeepSound());
+    if (!sound || isBeepUnmountedRef.current) return;
+    try {
+      await sound.replayAsync();
+    } catch {
+      if (beepSoundRef.current === sound) {
+        beepSoundRef.current = null;
+      }
+      await sound.unloadAsync().catch(() => undefined);
+      const freshSound = await loadBeepSound();
+      if (freshSound && !isBeepUnmountedRef.current) {
+        await freshSound.replayAsync().catch(() => undefined);
+      }
+    }
+  }, [loadBeepSound]);
 
   const deliveryTypeRef = useRef(false);
   const signatureReopenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
