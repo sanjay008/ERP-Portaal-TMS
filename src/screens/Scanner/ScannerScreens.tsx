@@ -126,7 +126,6 @@ import {
   CameraType,
   CameraView,
 } from "expo-camera";
-import { LinearGradient } from "expo-linear-gradient";
 import { goBack } from "expo-router/build/global-state/routing";
 import React, {
   useCallback,
@@ -3307,14 +3306,14 @@ commentFunRef.current = CommentFun;
               { opacity: pressed ? 0.85 : 1 },
             ]}
           >
-            <LinearGradient
-              colors={["#FF0000", "#B31616"]}
-              start={{ x: 0.5, y: 0 }}
-              end={{ x: 0.5, y: 1 }}
-              style={styles.CloseGradientButton}
+            <View
+              style={[
+                styles.CloseGradientButton,
+                { backgroundColor: "#E01A1A" },
+              ]}
             >
               <Ionicons name="close" size={22} color={Colors.white} />
-            </LinearGradient>
+            </View>
           </Pressable>
         </View>
 
