@@ -6,6 +6,8 @@ import AnimatedTooltip from "@/src/components/AnimatedTooltip";
 import CalenderDate from "@/src/components/CalenderDate";
 import { toApiDateString } from "@/src/components/DateFormate";
 import DetailsHeader from "@/src/components/DetailsHeader";
+import GradientActionButton from "@/src/components/GradientActionButton";
+import OutlinedInputRow from "@/src/components/OutlinedInputRow";
 import DropDownBox from "@/src/components/DropDownBox";
 import { useErrorHandle } from "@/src/components/ErrorHandle";
 import GpsPermissionSheet from "@/src/components/GpsPermissionSheet";
@@ -71,6 +73,7 @@ import {
   type ActiveShiftSession,
 } from "@/src/utils/shiftSession";
 import { Ionicons } from "@expo/vector-icons";
+import { LinearGradient } from "expo-linear-gradient";
 import { useIsFocused } from "@react-navigation/native";
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -138,6 +141,7 @@ export default function FilterScreen({ navigation, route }: any) {
   const aaPhotosRef = useRef<any[]>([]);
   const [SelectDate, setSelectDate] = useState<string>(SelectActiveDate || "");
   const [IsLoading, setLoading] = useState<boolean>(false);
+  const [isPullRefreshing, setIsPullRefreshing] = useState<boolean>(false);
   const [AllFilterData, setAllFilterDataGet] = useState<object[]>([]);
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
@@ -889,6 +893,15 @@ export default function FilterScreen({ navigation, route }: any) {
     activeShift?.region_id,
   ]);
 
+  const handlePullRefresh = useCallback(async () => {
+    setIsPullRefreshing(true);
+    try {
+      await getFilterDataFun();
+    } finally {
+      setIsPullRefreshing(false);
+    }
+  }, [getFilterDataFun]);
+
   const parcelVerifyFlow = useParcelVerifyFlow({
     slideType: SlideType ?? GloblyTypeSlide ?? item?.type ?? Type,
     selectCurrentDate: SelectDate || SelectCurrentDate,
@@ -942,6 +955,17 @@ export default function FilterScreen({ navigation, route }: any) {
     if (!keepLabel) {
       setSelectCurrentDeliveryLabel(null);
     }
+  }, [
+    parcelVerifyFlow.comment,
+    parcelVerifyFlow.showSig,
+    parcelVerifyFlow.evetyTimeShowDeliveryLabelList,
+    parcelVerifyFlow.alertModalOpen?.visible,
+    EffectiveDeliveryLabel,
+    PinnedDeliveryLabel,
+    setSelectCurrentDeliveryLabel,
+  ]);
+
+  useEffect(() => {
     if (UserData !== null && Focused && SelectDate) {
       getFilterDataFun();
       if (SelectDate) {
@@ -963,12 +987,6 @@ export default function FilterScreen({ navigation, route }: any) {
     Type,
     item,
     setGloblyTypeSlide,
-    parcelVerifyFlow.comment,
-    parcelVerifyFlow.showSig,
-    parcelVerifyFlow.evetyTimeShowDeliveryLabelList,
-    parcelVerifyFlow.alertModalOpen?.visible,
-    EffectiveDeliveryLabel,
-    PinnedDeliveryLabel,
   ]);
 
   const RegionDetailsDataFun = async (
@@ -980,7 +998,9 @@ export default function FilterScreen({ navigation, route }: any) {
     }
 
     try {
-      setLoading(true);
+      if (RegionOrderData.length === 0) {
+        setLoading(true);
+      }
 
       const payload = {
         token: UserData?.user?.verify_token,
@@ -1216,106 +1236,103 @@ export default function FilterScreen({ navigation, route }: any) {
 
   return (
     <SafeAreaView style={styles.container}>
+      <DetailsHeader
+        title={t(item?.item_title || GloblySlideTitle || "")}
+        right={
+          isPickupDropoffScreen ? (
+            <GradientActionButton
+              onPress={goToRouteMap}
+              borderRadius={5}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityLabel={t("Route")}
+            >
+              <Ionicons name="map-outline" size={20} color={Colors.white} />
+            </GradientActionButton>
+          ) : null
+        }
+      />
       <View style={styles.wrapper}>
-        <View style={styles.Header}>
-          <DetailsHeader
-            title={t(item?.item_title || GloblySlideTitle || "")}
-            right={
-              isPickupDropoffScreen ? (
-                <Pressable
-                  onPress={goToRouteMap}
-                  hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                  accessibilityLabel={t("Route")}
-                  style={({ pressed }) => [{ padding: 6, opacity: pressed ? 0.5 : 1 }]}
-                >
-                  <Ionicons name="map-outline" size={24} color={Colors.primary} />
-                </Pressable>
-              ) : null
-            }
-          />
-        </View>
         <ScrollView
-          style={{ flex: 1, marginTop: -20, paddingTop: 15 }}
+          style={{ flex: 1 }}
           contentContainerStyle={styles.ContainerStyle}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           nestedScrollEnabled
           refreshControl={
             <RefreshControl
-              refreshing={IsLoading}
-              onRefresh={getFilterDataFun}
+              refreshing={isPullRefreshing}
+              onRefresh={handlePullRefresh}
             />
           }
         >
-          <View style={styles.Flex}>
-            <View style={{ flex: 1 / 1.05 }}>
-              <CalenderDate date={SelectDate} setDate={setSelectDate} />
-            </View>
-            <TouchableOpacity
-              style={[
-                styles.CollPadByButton,
-                { transform: [{ rotate: !isCollapsed ? "0deg" : "180deg" }] },
-              ]}
-              onPress={() => setisCollapsed(!isCollapsed)}
-            >
-              <Image
-                source={Images.down}
-                style={styles.DownIcon}
-                tintColor={Colors.white}
-              />
-            </TouchableOpacity>
-          </View>
+          <OutlinedInputRow
+            active={Boolean(SelectDate)}
+            right={
+              <GradientActionButton onPress={() => setisCollapsed(!isCollapsed)}>
+                <Ionicons
+                  name={isCollapsed ? "chevron-down" : "chevron-up"}
+                  size={20}
+                  color={Colors.white}
+                />
+              </GradientActionButton>
+            }
+          >
+            <CalenderDate date={SelectDate} setDate={setSelectDate} borderless />
+          </OutlinedInputRow>
 
-          <View style={styles.Flex}>
+          <OutlinedInputRow
+            active={Boolean(selectRegionData?.id)}
+            right={
+              !isAaList ? (
+                <>
+                  <GradientActionButton
+                    onPress={async () => {
+                      if (isPickupDropoffGuard && !isRouteReady) {
+                        if (!isDeviceLocationReady) {
+                          await handleLocationIconPress();
+                          return;
+                        }
+                        setTooltipMessage(shiftBlockedMessage);
+                        setTooltipVisible(true);
+                        return;
+                      }
+                      navigation.navigate('Scanner', {
+                        fun: getFilterDataFun,
+                        type: SlideType,
+                        is_scan: false,
+                      });
+                    }}
+                  >
+                    <Ionicons name="scan-outline" size={20} color={Colors.white} />
+                  </GradientActionButton>
+                  <AnimatedTooltip
+                    visible={ScanerbtnDisableTiptool}
+                    message={t("GPS/Location Services must be enabled before you can scan.")}
+                    onClose={() => setScanerbtnDisableTiptool(false)}
+                    style={{ top: "14%", right: 10 }}
+                  />
+                </>
+              ) : null
+            }
+          >
             <DropDownBox
               data={AllFilterData}
               value={selectRegionData}
               setValue={handleRegionSelect}
               labelFieldKey="name"
               valueFieldKey="id"
-              ContainerStyle={{ flex: 1 / 1.05 }}
+              ContainerStyle={styles.BlueInputInner}
+              borderless
             />
-
-            {!isAaList ? (
-              <>
-                <TwoTypeButton
-                  onlyIcon={true}
-                  Icon={Images.Scan}
-                  tintColor={Colors.black}
-                  style={{ width: 46, height: 46, backgroundColor: Colors.yellow }}
-                  onPress={async () => {
-                    if (isPickupDropoffGuard && !isRouteReady) {
-                      if (!isDeviceLocationReady) {
-                        await handleLocationIconPress();
-                        return;
-                      }
-                      setTooltipMessage(shiftBlockedMessage);
-                      setTooltipVisible(true);
-                      return;
-                    }
-                    navigation.navigate('Scanner', {
-                      fun: getFilterDataFun,
-                      type: SlideType,
-                      is_scan: false,
-                    });
-                  }}
-                />
-                <AnimatedTooltip
-                  visible={ScanerbtnDisableTiptool}
-                  message={t("GPS/Location Services must be enabled before you can scan.")}
-                  onClose={() => setScanerbtnDisableTiptool(false)}
-                  style={{ top: "14%", right: 10 }}
-                />
-              </>
-            ) : null}
-          </View>
-          <View style={[styles.Flex, { marginBottom: 10 }]}>
+          </OutlinedInputRow>
+          <View style={[styles.Flex, styles.SearchRow]}>
             <SearchInput
               value={search}
               setValue={setSearch}
               suggestions={RegionOrderData}
-              placeholder={t("Search by ID or name") + "..."}
+              placeholder={t("Search by ID and name") + "..."}
               onSelect={() => { }}
+              inputContainerStyle={styles.SearchInputContainer}
               containerStyle={{
                 flex:
                   isPickupDropoffChauffeur &&
@@ -1352,24 +1369,28 @@ export default function FilterScreen({ navigation, route }: any) {
                 </TouchableOpacity>
               )}
           </View>
-          <View style={[styles.CountContainer, styles.Flex]}>
-            <Text style={styles.CountContainerText}>
-              {`${t("Pick")} (${TotalCountParcel.pickup}) - ${t("Drop")} (${TotalCountParcel.dropoff})`}
-            </Text>
-            {/* {showBulkCommentButton && (
-              <TouchableOpacity
-                onPress={() => setBulkCommentVisible(true)}
-                style={styles.BulkCommentButton}
-                activeOpacity={0.8}
-                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-              >
-                <Image
-                  source={Images.calendar_plus}
-                  style={styles.BulkCommentIcon}
-                  resizeMode="contain"
-                />
-              </TouchableOpacity>
-            )} */}
+          <View style={styles.CountContainer}>
+            <View style={styles.CountHalf}>
+              <Text style={styles.CountContainerText} numberOfLines={1}>
+                {`${t("Pick Up")} - ${TotalCountParcel.pickup}`}
+              </Text>
+            </View>
+            <LinearGradient
+              colors={[
+                "rgba(255, 255, 255, 0)",
+                "#FFFFFF",
+                "rgba(255, 255, 255, 0)",
+              ]}
+              locations={[0, 0.5, 1]}
+              start={{ x: 0.5, y: 0 }}
+              end={{ x: 0.5, y: 1 }}
+              style={styles.CountDivider}
+            />
+            <View style={styles.CountHalf}>
+              <Text style={styles.CountContainerText} numberOfLines={1}>
+                {`${t("Drop")} - ${TotalCountParcel.dropoff}`}
+              </Text>
+            </View>
           </View>
 
           {selectRegionData && AllFilterData?.length > 0 ? (
